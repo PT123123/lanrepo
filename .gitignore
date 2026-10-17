@@ -1,0 +1,12 @@
+/repo/
+/archive/
+/keys/
+/tmp/
+/srclibs/
+/config.yml
+/.quarantine-*/
+*.new
+__pycache__/
+*.egg-info/
+/build/
+/dist/

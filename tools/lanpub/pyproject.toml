@@ -1,0 +1,15 @@
+[project]
+name = "lanpub"
+version = "0.1.0"
+description = "Publish a locally built APK into the LAN F-Droid repo, from any project directory"
+requires-python = ">=3.10"
+
+[project.scripts]
+lanpub = "lanpub.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["lanpub"]
