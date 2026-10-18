@@ -48,6 +48,20 @@ function Require-Tool($Name, $Hint) {
     return $p
 }
 
+function Get-Sha256($Path) {
+    # Avoid Get-FileHash's Microsoft.PowerShell.Utility module auto-loading;
+    # lanpub can be launched from hosts that override PSModulePath.
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $bytes = $sha256.ComputeHash($stream)
+        return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+        $sha256.Dispose()
+    }
+}
+
 # java 工具的输出语言只在这次调用里改，不落全局环境变量，别影响其它 Java 程序
 function Enter-EnglishJava {
     $script:PrevJavaToolOptions = $env:JAVA_TOOL_OPTIONS
@@ -203,7 +217,7 @@ function Do-Add {
         if ($full -notmatch '\.(apk|apk\.zst|apks|apkm)$') { throw "不像 Android 包：$full" }
         # 字节级重复必须先挡掉：fdroid 会把它改名成 <包名>_<vcode>_<hash>.apk 再报 duplicate 退出，
         # 留下那份改名文件让之后每次 update 都失败
-        $hash = (Get-FileHash -Algorithm SHA256 $full).Hash.ToLower()
+        $hash = Get-Sha256 $full
         if ($known.ContainsKey($hash)) {
             Write-Host ("==> 跳过 {0}：仓库里已有同一份内容（{1}）" -f (Split-Path -Leaf $full), $known[$hash]) -ForegroundColor Yellow
             continue
