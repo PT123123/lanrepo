@@ -1,5 +1,5 @@
 # 局域网 F-Droid 仓库的入口层。实现全在 scripts/*.ps1，这里只留一行调用。
-# 从项目根走：just lan init / just lan add <apk> / just lan serve
+# 从项目根走：just lan init / just lan add <apk> / just lan serve / just lan tray
 
 set shell := ["powershell.exe", "-NoProfile", "-Command"]
 
@@ -22,3 +22,15 @@ add *apks:
 # 前台起局域网服务（Ctrl+C 停）
 serve port=PORT:
 	& "{{justfile_directory()}}/scripts/serve.ps1" -Action serve -Port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# 浏览器管理界面 + Windows 托盘图标（常驻后台）
+tray port=PORT:
+	lanrepo-ui tray --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# 只开界面不起托盘（前台）
+ui port=PORT:
+	lanrepo-ui serve --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# 看仓库状态（不依赖 PowerShell 脚本）
+status-ui port=PORT:
+	lanrepo-ui status --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }

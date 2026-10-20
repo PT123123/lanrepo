@@ -19,8 +19,19 @@ $RepoDir = Join-Path $Root 'repo'
 
 function Get-LanIp {
     $ips = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPAddress -notlike '127.*' -and ($_.IPAddress -like '192.168.*' -or $_.IPAddress -like '10.*' -or $_.IPAddress -like '172.*') })
+        Where-Object {
+            $_.IPAddress -notlike '127.*' -and
+            ($_.IPAddress -like '192.168.*' -or $_.IPAddress -like '10.*' -or $_.IPAddress -like '172.*')
+        })
     if ($ips.Count -eq 0) { return $null }
+
+    # A PC may have more than one private IPv4 address (for example Ethernet,
+    # Wi-Fi, Hyper-V, or a VPN). The phone normally shares the Wi-Fi LAN, so
+    # prefer that interface for mDNS instead of whichever address Windows
+    # happens to enumerate first.
+    $wifiIps = @($ips | Where-Object { $_.InterfaceAlias -match '(?i)wlan|wi-?fi' })
+    if ($wifiIps.Count -gt 0) { return $wifiIps[0].IPAddress }
+
     return $ips[0].IPAddress
 }
 
@@ -35,6 +46,16 @@ function Require-Caddy {
 }
 
 function Do-Serve {
+    # 优先用 lanrepo-ui（带浏览器管理界面，还能拖拽上传）。
+    # 没装这个工具就退回 caddy 老路，保证手机端照样能下包。
+    $ui = Get-Command lanrepo-ui -ErrorAction SilentlyContinue
+    if ($ui) {
+        Write-Host '==> 用 lanrepo-ui 起服务（带浏览器管理界面）' -ForegroundColor Cyan
+        & $ui.Source serve --port $Port
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        return
+    }
+
     $exe = Require-Caddy
     if (-not (Test-Path (Join-Path $RepoDir 'index.xml'))) {
         Write-Warning 'repo/index.xml 还不存在，先跑 just lan init 再 just lan add <apk>'
@@ -43,14 +64,31 @@ function Do-Serve {
     Write-Host "==> 根目录 $RepoDir" -ForegroundColor Cyan
     if ($ip) {
         Write-Host "==> 手机侧填这个当库地址：http://${ip}:$Port" -ForegroundColor Green
-        Write-Host '    （手机端解析器会依次试 /index-v2.json、/index.xml，直接指到本目录就行）'
+        Write-Host '    Obtainium 仓库索引：/index-v2.json、/index.xml（同时提供完整应用列表）'
     } else {
         Write-Host '==> 没识别到 192.168/10/172 地址，手机可能不在同一网段' -ForegroundColor Yellow
     }
     Write-Host '==> Ctrl+C 停' -ForegroundColor Cyan
+    $mdnsScript = Join-Path $PSScriptRoot 'mdns-responder.ps1'
+    $mdns = $null
+    if ($ip) {
+        $arguments = "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$mdnsScript`" -Address $ip -Port $Port"
+        $mdns = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru
+        Start-Sleep -Milliseconds 300
+        if ($mdns.HasExited) {
+            Write-Warning 'mDNS 广播进程没有启动，手机仍可手动填写上面显示的地址。'
+            $mdns = $null
+        } else {
+            Write-Host '==> 已通过 mDNS 发布 _obtainapk._tcp.local，手机会自动发现仓库'
+        }
+    }
     # file-server 自带 Range 支持和 .apk 的 Content-Type，几十 MB 的包能给下载进度
-    & $exe file-server --root $RepoDir --listen ":$Port" --browse
-    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    try {
+        & $exe file-server --root $RepoDir --listen ":$Port" --browse
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    } finally {
+        if ($mdns -and -not $mdns.HasExited) { Stop-Process -Id $mdns.Id -Force }
+    }
 }
 
 switch ($Action.ToLower()) {

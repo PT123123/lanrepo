@@ -10,10 +10,12 @@
 lanrepo/
 ├── docs/integration.md      给各项目看的接入说明（契约 + 一行命令 + 排错）
 ├── tools/lanpub/            lanpub CLI：装在 PATH 上的发布入口
+├── tools/lanrepo-ui/        lanrepo-ui：浏览器管理界面 + Windows 托盘图标
 ├── tools/apksigner-shim/    apksigner.exe 垫片（见坑 1）
 ├── scripts/lan-repo.ps1     实现：收包 + 建密钥 + 跑 fdroid update
-├── scripts/serve.ps1        实现：caddy 静态服务
-├── justfile                 本机别名：init / add / status / serve
+├── scripts/serve.ps1        实现：起静态服务（有 lanrepo-ui 就用它，否则退回 caddy）
+├── scripts/mdns-responder.ps1 mDNS 响应器：发布仓库当前网卡 IP 和端口
+├── justfile                 本机别名：init / add / status / serve / tray
 ├── config.yml               init 生成，指向 SDK / apksigner / repo_pubkey（不进 git）
 ├── repo/                    仓库本体：APK + index.xml + index-v2.json（web 根，不进 git）
 ├── keys/                    仓库签名密钥 + 口令（不进 git）
@@ -26,14 +28,18 @@ lanrepo/
 uv tool install <lanrepo 目录>/tools/lanpub   # 把发布命令装进 ~/.local/bin（已在 PATH）
 lanpub config <lanrepo 目录>                  # 记下仓库根，之后任何目录都能直接敲 lanpub
 lanpub init                                   # 建仓库密钥、写 config.yml、装 fdroidserver
+
+uv tool install <lanrepo 目录>/tools/lanrepo-ui   # 浏览器界面 + 托盘图标（可选，但推荐）
 ```
 
 ## 日常
 
 ```
-lanpub serve                       # 常驻：前台起 caddy，Ctrl+C 才停
+lanpub serve                       # 常驻：前台起服务，Ctrl+C 才停
 lanpub add <项目>/app-release.apk  # 每次某个项目构建完跑，服务不用重启
 lanpub status                      # 索引里有哪些包、versionCode、本机局域网地址
+
+just tray                          # 托盘图标 + 服务（常驻后台，推荐日常用这个）
 ```
 
 各项目侧怎么挂这一行、要遵守什么契约、撞车了怎么排错，都写在
@@ -44,6 +50,56 @@ lanpub status                      # 索引里有哪些包、versionCode、本�
 `lanpub add` 比别名多一层预检：入仓前会用 aapt 读 APK 自己的包名/versionCode，
 和仓库现有内容比对后给结论（`递增`/`新包`/`重复`/`撞车`），`撞车` 直接拒绝，避免把仓库
 投成 fdroid 报 duplicate 的半坏状态。
+
+## 浏览器管理界面 + 托盘图标
+
+`lanrepo-ui` 是这个仓库的管理前端：**一个 HTTP 服务同时干两活** —— 把 `repo/` 开放给手机
+（F-Droid 索引 + APK 下载，带 Range 支持），同时在 `/` 上给出浏览器管理界面。
+
+```sh
+uv tool install <lanrepo 目录>/tools/lanrepo-ui
+
+lanrepo-ui tray          # 托盘图标 + 服务（常驻，推荐）
+lanrepo-ui tray --background   # 静默在后台起，不弹控制台窗口
+lanrepo-ui serve         # 只起服务，前台跑（Ctrl+C 停）
+lanrepo-ui status        # 命令行看一眼仓库状态
+lanrepo-ui open          # 用默认浏览器打开管理界面
+```
+
+或者用别名：`just tray` / `just lan tray`（父目录的 `just tray` 也一样）。
+
+### 界面里能干什么
+
+- **看状态**：应用数、构建数、仓库体积、索引更新时间、局域网地址（一键复制）。
+- **拖 APK 进去入仓**：拖到上传区就走完整流程（aapt 预检 → 收包 → 重建索引），
+  出结论 `递增` / `新包` / `重复` / `撞车`，不用切终端。
+- **看应用列表**：图标、名称、包名、versionName/versionCode、体积、历史版本逐个下。
+- **地址不用背**：界面直接给出「手机端填这个地址」，旁边还有本机地址。
+
+### 托盘图标
+
+| 菜单项 | 作用 |
+|---|---|
+| 打开管理界面 | 用默认浏览器打开 `http://127.0.0.1:8080/` |
+| 复制局域网地址 | 复制手机端要填的那个地址 |
+| 启动 / 停止服务 | 服务就在这个进程的一个线程里，停了端口立刻释放 |
+| 开机自启 | 往 `HKCU\...\CurrentVersion\Run` 写一条，用 pythonw 启动，不弹黑窗 |
+| 退出 | 退出托盘，服务一起停 |
+
+图标本身能看出状态：紫色 = 服务在跑，灰色 = 停着。
+
+### 几个边界
+
+- **手机端完全不受影响**：`/index-v2.json`、`/index.xml`、`/<包名>_<vcode>.apk` 的路径
+  和 caddy 时代一模一样，mDNS 广播（`_obtainapk._tcp.local`）也照旧在发，
+  换成这个服务后手机不用重新配。
+- **上传只接受本机请求**：局域网其它设备只能下载，不能往仓库里塞东西。
+- **明文 HTTP、无鉴权**，和 caddy 时代一样，只适合内网。
+- `lanrepo-ui serve` 和旧的 `just lan serve`（caddy）共用 8080 端口，只能起一个；
+  `scripts/serve.ps1` 现在优先用 `lanrepo-ui`，没装才退回 caddy。
+- 界面里大部分应用没有真图标（Flutter 的 release 包资源名被 R8 混淆过，
+  图标从 APK 里提不出来），没图标的用首字母徽章顶上。
+
 
 ## 三个 Windows 专属的坑
 
@@ -68,6 +124,13 @@ lanpub status                      # 索引里有哪些包、versionCode、本�
 
 ## 手机端
 
+- ObtainAPK 的近端来源会通过 `_obtainapk._tcp.local` 自动发现 `lanpub serve` 的地址；
+  设置里填了固定地址时则使用固定地址。
+- 手机应用列表直接来自仓库的 `index-v2.json`（兼容 `index.xml`），包名、名称、版本和
+  分组都取自索引，不再维护另一份 `list.json`。`lanpub add` 更新索引后，手机启动或下拉刷新
+  即可发现新包，无需重启服务。手机缓存最后一次成功的完整列表；离线只读缓存，不回退到内置
+  列表或 GitHub。在线确认下架后，仅移除未安装的仓库条目，保留已安装和手动添加的应用。
+
 - `repo/` 就是 web 根，所以库地址填 `http://<本机局域网 IP>:8080`。
   手机端解析器（`obtainium/lib/app_sources/fdroidrepo.dart`）会依次试 `<url>/index-v2.json`、
   `<url>/index.xml`，直接指到本目录就命中第一个。
@@ -81,8 +144,8 @@ lanpub status                      # 索引里有哪些包、versionCode、本�
   `<version>` / `<versioncode>` / `<apkname>` / `<nativecode>` / `<added>`，v2 的
   `manifest.versionName|versionCode`、`nativecode`、`file.name`、`metadata.name` 的
   `{"en-US": ...}` locale map。
-- 客户端「局域网优先、GitHub 兜底」那段钩子还没做（在 `lib/providers/apps_provider_install.dart`
-  拼 downloadUrl 那一处 + 一个设置项）。做完之前这个仓库对手机是纯手动可加的第三方源。
+- 关闭远端来源时，客户端直接从局域网仓库检查和下载；缺包或连接失败会明确报错，不会
+  偷跑远端。应用列表同步与来源开关独立，始终以此仓库索引为准。
 
 ## 边界
 

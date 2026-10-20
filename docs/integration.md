@@ -63,8 +63,23 @@ lanpub add build/app/outputs/flutter-apk/app-release.apk
 | `重复` | 字节级完全相同的一份已在仓库里 | 正常，会被跳过，索引不变 |
 | `撞车` | 同包名同 versionCode 但内容不同 | **会被拒绝**（`exit 1`）。给项目 bump versionCode 再投 |
 
-仓库服务：`lanpub serve`（前台，默认 8080，可 `lanpub serve 8090`）。它会打印手机侧
-该填的地址。索引在每次 `add` 时重扫，**服务不用重启**。
+仓库服务：`lanpub serve`（前台，默认 8080，可 `lanpub serve 8090`）。它会打印当前地址，
+并广播 `_obtainapk._tcp.local`，支持自动发现的 ObtainAPK 会解析出当前 IP 和端口。
+索引在每次 `add` 时重扫，**服务不用重启**。
+
+日常推荐用托盘图标常驻（仓库那台电脑上跑一次就行）：
+
+```sh
+just tray                # 托盘图标 + 服务：浏览器界面、拖 APK 入仓、启停服务
+```
+
+托盘里可以随时启停服务，手机端该连哪个地址不会变 —— 索引路径
+（`/index-v2.json`、`/index.xml`、`<包名>_<versionCode>.apk`）和 mDNS 广播都跟
+`lanpub serve` 完全一样。你这边**不需要改任何东西**，还是照旧 `lanpub add <apk>`。
+
+手机的应用列表也直接读取这个索引，不需要另外编辑 `list.json` 或给 ObtainAPK 写包名。
+索引中的 `metadata.name/categories` 提供名称和分组，同名但不同包名的应用会分别显示。
+手机启动或下拉刷新时同步，并缓存上次成功的完整结果；离线不会据此执行下架清理。
 
 ---
 
