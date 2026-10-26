@@ -169,7 +169,7 @@ adb shell dumpsys package com.example.app | grep -a versionCode
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | 预检说 `撞车` | 没 bump versionCode 就重投了 | 给项目 bump；确认内容其实一样就别再投（那是 `重复`，会跳过） |
-| 预检 `递增`，但手机仍报「无更新」 | 手机里这个应用挂的还是 GitHub 那条 URL | 手机端改指向局域网仓库（见仓库 README 的手机端一节） |
+| 预检 `递增`，但手机仍报「无更新」 | 手机没同步到这份索引（服务没起 / 地址不对 / 包名没进索引） | `lanpub status` 确认包名和 vcode 在索引里，再在手机上拉一次列表 |
 | `fdroid update` 报 `is a duplicate of …, remove one!` | 仓库里留了历史同内容改名文件 | 把 `repo/*_*.apk` 里多出来的那份挪走，再 `lanpub add` |
 | 你的包出现在 `archive/` | 签名校验没过：apksigner 垫片没生效，或该 APK 签名与仓库里已有的不一致 | 先 `lanpub status` 看工具链；签名不一致就把旧版从仓库清掉再重投 |
 | `预检跳过：没找到 aapt` | 没设 `ANDROID_HOME` | 设好再投；这条只影响预检，不影响入仓 |
