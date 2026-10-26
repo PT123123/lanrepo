@@ -76,6 +76,15 @@ def _spawn_hidden_tray(root: Path, port: int) -> int:
     """后台起托盘：优先用 pythonw.exe，起不来就用 CREATE_NO_WINDOW。"""
     import subprocess
 
+    from .autostart import autostart_enabled, start_now
+
+    # 开机自启已经注册成计划任务的话，直接让系统来起 ——
+    # 那样进程归 Task Scheduler 托管，不会跟着当前终端的会话一起被回收。
+    # （用 detached 子进程起的托盘，终端一关就没了。）
+    if autostart_enabled() and start_now():
+        print("托盘图标已通过计划任务启动（开机自启托管，常驻）。")
+        return 0
+
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     interpreter = pythonw if pythonw.is_file() else Path(sys.executable)
     cmd = [str(interpreter), "-m", "lanrepo_ui", "--repo", str(root), "tray", "--port", str(port)]
@@ -136,6 +145,72 @@ def cmd_json(args) -> int:
     return 0
 
 
+def cmd_watchdog(args) -> int:
+    """看门狗：托盘不在就把主计划任务拉起来。
+
+    由计划任务 `ObtainAPK-LanRepo-Watchdog` 每 5 分钟调一次。
+    之所以需要它：主任务的「失败后重新启动」只对任务自己失败生效，
+    被 Stop-Process 强杀属于「被终止」，不触发重启。
+    """
+    from .autostart import start_now
+    from .tray import tray_running
+
+    if tray_running():
+        return 0
+    if start_now():
+        print("托盘不在，已通过计划任务拉起。")
+        return 0
+    print("拉起失败（主计划任务可能没注册）。")
+    return 1
+
+
+def cmd_autostart(args) -> int:
+    """管理开机自启（计划任务）。
+
+        lanrepo-ui autostart status   看状态
+        lanrepo-ui autostart enable   注册任务并立刻启动
+        lanrepo-ui autostart disable  注销任务
+        lanrepo-ui autostart start    立刻启动（不改动注册状态）
+    """
+    from .autostart import (
+        TASK_NAME,
+        WATCHDOG_TASK_NAME,
+        autostart_commandline,
+        autostart_enabled,
+        set_autostart,
+        start_now,
+        watchdog_enabled,
+    )
+
+    action = args.action
+    if action == "status":
+        enabled = autostart_enabled()
+        print(f"主任务     : {TASK_NAME}（{'已开启' if enabled else '未开启'}）")
+        print(f"看门狗     : {WATCHDOG_TASK_NAME}（{'已开启' if watchdog_enabled() else '未开启'}）")
+        print(f"任务命令   : {autostart_commandline()}")
+        return 0 if enabled else 1
+    if action == "enable":
+        root = resolve_repo_root(getattr(args, "repo", None))
+        if set_autostart(True, root):
+            print("开机自启已开启，任务已启动。")
+            return 0
+        print("注册开机自启失败。")
+        return 1
+    if action == "disable":
+        if set_autostart(False):
+            print("开机自启已关闭。")
+            return 0
+        print("关闭开机自启失败。")
+        return 1
+    if action == "start":
+        if start_now():
+            print("已通过计划任务启动托盘。")
+            return 0
+        print("启动失败（计划任务可能还没注册，先跑 autostart enable）。")
+        return 1
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     # 中文 Windows 的控制台是 GBK，个别字符可能编不出来，别让一次打印崩掉整个命令
     try:
@@ -174,6 +249,15 @@ def main(argv: list[str] | None = None) -> int:
     p_json = sub.add_parser("json", help="打印完整状态 JSON")
     p_json.add_argument("--port", type=int, default=8080)
     p_json.set_defaults(func=cmd_json)
+
+    p_auto = sub.add_parser("autostart", help="管理开机自启（Windows 计划任务）")
+    p_auto.add_argument("action", choices=["status", "enable", "disable", "start"])
+    # SUPPRESS：不写 --repo 时不要用 None 覆盖掉全局那个的值
+    p_auto.add_argument("--repo", default=argparse.SUPPRESS, help="lanrepo 仓库根目录")
+    p_auto.set_defaults(func=cmd_autostart)
+
+    p_wd = sub.add_parser("watchdog", help="看门狗：托盘不在就把它拉回来")
+    p_wd.set_defaults(func=cmd_watchdog)
 
     args = parser.parse_args(argv)
     try:

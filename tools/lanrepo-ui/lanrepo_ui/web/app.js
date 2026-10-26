@@ -112,9 +112,11 @@ function renderSettings(settings) {
   }
   const active = !!settings.autostartActive;
   hint.textContent = active
-    ? '已开启：登录 Windows 后自动拉起托盘图标和仓库服务，手机随时能刷。'
+    ? '已开启：登录 Windows 后自动拉起托盘图标和仓库服务，手机随时能刷（由系统计划任务托管，意外退出也会被拉回来）。'
     : '已关闭：现在关掉托盘，下次登录不会自动启动。';
-  cmd.textContent = settings.autostartCommand || '—';
+  cmd.textContent = settings.autostartCommand
+    ? `计划任务 ObtainAPK-LanRepo · ${settings.autostartCommand}`
+    : '—';
 }
 
 // 仓库里大部分包没图标（Flutter 包的资源名被 R8 混淆过，图标提不出来），

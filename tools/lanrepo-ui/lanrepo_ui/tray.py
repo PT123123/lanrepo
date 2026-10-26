@@ -15,13 +15,7 @@ from pathlib import Path
 import pystray
 from pystray import Menu, MenuItem
 
-from .autostart import (
-    RUN_KEY,
-    VALUE_NAME,
-    autostart_command,
-    autostart_enabled,
-    set_autostart,
-)
+from .autostart import autostart_enabled, set_autostart
 from .config import read_settings, write_settings
 from .icon import make_icon_image
 from .server import RepoService
@@ -56,6 +50,32 @@ def acquire_single_instance() -> bool:
         return True
 
 
+
+
+def tray_running() -> bool:
+    """检查是不是已经有托盘实例在跑。
+
+    判据是那个命名互斥体：它在，就说明有人占着（不用去猜进程名）。
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        handle = kernel32.CreateMutexW(None, False, "Local\\lanrepo-ui-tray")
+        if not handle:
+            return True
+        try:
+            # 183 = ERROR_ALREADY_EXISTS —— 有人在跑
+            return ctypes.get_last_error() == 183
+        finally:
+            # 只是探一下，别真把锁攥在手里
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - 探不到就当有人在跑，别重复启动
+        return True
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -143,9 +163,9 @@ class TrayApp:
     # ---- 入口 -------------------------------------------------------------
 
     def sync_autostart(self) -> None:
-        """让注册表状态和设置里的默认值一致。
+        """让计划任务和设置里的默认值一致。
 
-        默认是开的：装好第一次跑托盘就把开机自启写上，
+        默认是开的：装好第一次跑托盘就把开机自启注册上，
         之后用户手动关掉就把设置里的值记成 false，不再乱改。
         """
         want = read_settings().get("autostart", True)
