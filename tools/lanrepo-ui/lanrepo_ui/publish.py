@@ -79,10 +79,15 @@ def publish_apk(root: Path, apk: Path, on_line=None) -> dict:
         ]
 
     lines: list[str] = []
+    # 托盘是 pythonw 起的，没有控制台；子进程是控制台程序，
+    # 不加 CREATE_NO_WINDOW 的话 Windows 会给它分配一个可见的黑框窗口。
+    flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
+             | getattr(subprocess, "DETACHED_PROCESS", 0))
     try:
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
+            creationflags=flags,
         )
     except OSError as err:
         raise RuntimeError(f"起不来发布命令：{err}") from err

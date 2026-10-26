@@ -67,9 +67,14 @@ class LanAddresses:
     @staticmethod
     def _probe_powershell() -> list[tuple[str, str]]:
         try:
+            # 托盘是 pythonw 起的，没有控制台；不加 CREATE_NO_WINDOW
+            # 的话子进程会拿到一个可见的控制台窗口（闪黑框）。
+            flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                     | getattr(subprocess, "DETACHED_PROCESS", 0))
             proc = subprocess.run(
                 ["powershell.exe", "-NoLogo", "-NoProfile", "-Command", PS_SCRIPT],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+                creationflags=flags,
             )
         except (OSError, subprocess.SubprocessError):
             return []

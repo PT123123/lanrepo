@@ -79,6 +79,10 @@ class Job:
 class RepoService:
     """服务状态 + 任务队列。HTTP 处理器通过 self.server.service 拿它。"""
 
+    # 开机自启状态的缓存秒数：Web 界面每 8 秒轮询一次，
+    # 每次都去问 Windows 计划任务太频繁了。
+    AUTOSTART_CACHE_TTL = 30.0
+
     def __init__(self, root: Path, port: int = 8080, host: str = "0.0.0.0"):
         self.root = root
         self.repo_dir = root / "repo"
@@ -91,6 +95,7 @@ class RepoService:
         self.mdns = MdnsAdvertiser(root)
         self.log_lines: list[str] = []
         self._httpd: ThreadingHTTPServer | None = None
+        self._autostart_cache: tuple[float, bool] | None = None
 
     # ---- 生命周期 ---------------------------------------------------------
 
@@ -186,21 +191,39 @@ class RepoService:
 
     # ---- 设置 -------------------------------------------------------------
 
-    def settings(self) -> dict:
+    def settings(self, fresh: bool = False) -> dict:
+        """当前设置。
+
+        `autostartActive` 要去问 Windows 计划任务，是个 PowerShell 调用，
+        不便宜。Web 界面每 8 秒轮询一次 /api/status，每次都问一遍
+        太浪费，所以缓存一小会儿（改了设置时用 fresh=True 强制刷新）。
+        """
         values = read_settings()
+        active = self._autostart_active(fresh)
         return {
             "autostart": bool(values.get("autostart", True)),
-            "autostartActive": autostart_enabled(),
+            "autostartActive": active,
             "autostartCommand": autostart_commandline(self.root),
         }
 
+    def _autostart_active(self, fresh: bool = False) -> bool:
+        now = time.time()
+        if not fresh and self._autostart_cache is not None:
+            cached_at, cached = self._autostart_cache
+            if now - cached_at < self.AUTOSTART_CACHE_TTL:
+                return cached
+        active = autostart_enabled()
+        self._autostart_cache = (now, active)
+        return active
+
     def update_settings(self, patch: dict) -> dict:
-        """改设置。目前只有开机自启一项，它要同时动配置和注册表。"""
+        """改设置。目前只有开机自启一项，它要同时动配置和计划任务。"""
         if "autostart" in patch:
             want = bool(patch["autostart"])
             write_settings({"autostart": want})
             set_autostart(want, self.root)
-        return self.settings()
+            self._autostart_cache = None      # 强制下次重新问
+        return self.settings(fresh=True)
 
     def status(self) -> dict:
         packages = load_packages(self.root)

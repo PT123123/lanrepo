@@ -29,10 +29,14 @@ class MdnsAdvertiser:
             "powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(script), "-Address", address, "-Port", str(port),
         ]
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # CREATE_NO_WINDOW：别给托盘后台弹一个控制台窗口出来。
+        # DETACHED_PROCESS：让它不跟父进程的控制台关联。
+        flags = (getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                 | getattr(subprocess, "DETACHED_PROCESS", 0))
         try:
             self.process = subprocess.Popen(
                 cmd, creationflags=flags, close_fds=True,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
         except OSError:

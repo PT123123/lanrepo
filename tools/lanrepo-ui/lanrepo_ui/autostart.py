@@ -73,15 +73,24 @@ def task_working_dir() -> Path:
 # ---------------------------------------------------------------- PowerShell
 
 def _run_powershell(script: str, extra_env: dict | None = None) -> subprocess.CompletedProcess:
+    """跑一段 PowerShell。
+
+    **必须带 CREATE_NO_WINDOW**：托盘是 pythonw 起的，本身没有控制台。
+    子进程 powershell.exe 是控制台程序，Windows 会给它分配一个
+    **新的可见控制台窗口** —— 表现就是屏幕上不停闪 CMD 黑框。
+    DETACHED_PROCESS 用来确保它不跟父进程的控制台关联。
+    """
     env = os.environ.copy()
     if extra_env:
         env.update(extra_env)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
     return subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
         env=env,
         capture_output=True,
         text=True,
         errors="replace",
+        creationflags=flags,
     )
 
 
