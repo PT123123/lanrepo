@@ -91,7 +91,30 @@ function renderStatus(data) {
   $('#stat-size').textContent = fmtBytes(data.repo.totalBytes);
   $('#stat-updated').textContent = fmtTime(data.repo.indexUpdated);
 
+  renderSettings(data.settings || {});
+
   renderPackages(data.packages || []);
+}
+
+/* ---------- 设置 ---------- */
+
+function renderSettings(settings) {
+  const toggle = $('#autostart-toggle');
+  const hint = $('#autostart-hint');
+  const cmd = $('#autostart-command');
+
+  // 拖动过程中别覆盖用户的操作
+  if (!toggle.dataset.dirty) {
+    // 以注册表的实际状态为准（autostartActive），配置里的只是意图
+    toggle.checked = settings.autostartActive !== undefined
+      ? !!settings.autostartActive
+      : !!settings.autostart;
+  }
+  const active = !!settings.autostartActive;
+  hint.textContent = active
+    ? '已开启：登录 Windows 后自动拉起托盘图标和仓库服务，手机随时能刷。'
+    : '已关闭：现在关掉托盘，下次登录不会自动启动。';
+  cmd.textContent = settings.autostartCommand || '—';
 }
 
 // 仓库里大部分包没图标（Flutter 包的资源名被 R8 混淆过，图标提不出来），
@@ -314,7 +337,32 @@ function initCopy() {
   });
 }
 
+function initSettings() {
+  const toggle = $('#autostart-toggle');
+  toggle.addEventListener('change', async () => {
+    toggle.dataset.dirty = '1';
+    const want = toggle.checked;
+    try {
+      const response = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autostart: want }),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const settings = await response.json();
+      delete toggle.dataset.dirty;
+      renderSettings(settings);
+      toast(want ? '开机自启已打开' : '开机自启已关闭', 2200);
+    } catch (err) {
+      delete toggle.dataset.dirty;
+      toast(`改不动开机自启设置（${err.message}）`, 4000);
+      refresh();
+    }
+  });
+}
+
 initDrop();
 initCopy();
+initSettings();
 refresh();
 refreshTimer = setInterval(refresh, 8000);

@@ -38,6 +38,35 @@ def write_user_config(data: dict) -> Path:
     return path
 
 
+# 设置项的默认值。写进 %LOCALAPPDATA%\lanrepo\config.json 的 "settings" 段。
+DEFAULT_SETTINGS: dict[str, bool] = {
+    # 开机自启：默认开启，登录后自动拉起托盘 + 仓库服务。
+    "autostart": True,
+}
+
+
+def read_settings() -> dict:
+    """读设置，缺省项用 DEFAULT_SETTINGS 兜底。"""
+    stored = read_user_config().get("settings")
+    values = dict(DEFAULT_SETTINGS)
+    if isinstance(stored, dict):
+        for key, default in DEFAULT_SETTINGS.items():
+            value = stored.get(key, default)
+            if isinstance(default, bool) and isinstance(value, bool):
+                values[key] = value
+    return values
+
+
+def write_settings(values: dict) -> Path:
+    """写设置，保留 config.json 里的其它键（比如 repo_root）。"""
+    config = read_user_config()
+    stored = config.get("settings")
+    stored = dict(stored) if isinstance(stored, dict) else {}
+    stored.update(values)
+    config["settings"] = stored
+    return write_user_config(config)
+
+
 def _looks_like_repo(path: Path) -> bool:
     return (path / "scripts" / "lan-repo.ps1").is_file()
 

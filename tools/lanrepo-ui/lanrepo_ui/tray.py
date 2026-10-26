@@ -8,20 +8,23 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
-import sys
 import webbrowser
 from pathlib import Path
 
 import pystray
 from pystray import Menu, MenuItem
 
+from .autostart import (
+    RUN_KEY,
+    VALUE_NAME,
+    autostart_command,
+    autostart_enabled,
+    set_autostart,
+)
+from .config import read_settings, write_settings
 from .icon import make_icon_image
 from .server import RepoService
-
-RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-VALUE_NAME = "lanrepo-ui"
 
 _MUTEX_HANDLE = None
 
@@ -53,56 +56,6 @@ def acquire_single_instance() -> bool:
         return True
 
 
-def autostart_command(root: Path | None = None) -> list[str]:
-    """开机自启要跑的命令。
-
-    优先用 pythonw.exe —— 它不弹控制台窗口，登录时不会闪一个黑框出来。
-    全局参数（--repo）必须放在子命令前面。
-    """
-    args: list[str] = []
-    pythonw = Path(sys.executable).with_name("pythonw.exe")
-    if pythonw.is_file():
-        args += [str(pythonw), "-m", "lanrepo_ui"]
-    else:
-        exe = shutil.which("lanrepo-ui")
-        args += [exe] if exe else [sys.executable, "-m", "lanrepo_ui"]
-    if root:
-        args += ["--repo", str(root)]
-    args += ["tray"]
-    return args
-
-
-def autostart_enabled() -> bool:
-    try:
-        import winreg
-    except ImportError:
-        return False
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            winreg.QueryValueEx(key, VALUE_NAME)
-        return True
-    except OSError:
-        return False
-
-
-def set_autostart(enabled: bool, root: Path | None = None) -> bool:
-    try:
-        import winreg
-    except ImportError:
-        return False
-    try:
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-            if enabled:
-                command = subprocess.list2cmdline(autostart_command(root))
-                winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, command)
-            else:
-                try:
-                    winreg.DeleteValue(key, VALUE_NAME)
-                except FileNotFoundError:
-                    pass
-        return True
-    except OSError:
-        return False
 
 
 def copy_to_clipboard(text: str) -> bool:
@@ -176,6 +129,7 @@ class TrayApp:
     def toggle_autostart(self, _icon=None, _item=None) -> None:
         enable = not autostart_enabled()
         if set_autostart(enable, self.service.root):
+            write_settings({"autostart": enable})
             self._notify("开机自启已" + ("打开" if enable else "关闭"))
         else:
             self._notify("改不了开机自启设置")
@@ -188,10 +142,23 @@ class TrayApp:
 
     # ---- 入口 -------------------------------------------------------------
 
+    def sync_autostart(self) -> None:
+        """让注册表状态和设置里的默认值一致。
+
+        默认是开的：装好第一次跑托盘就把开机自启写上，
+        之后用户手动关掉就把设置里的值记成 false，不再乱改。
+        """
+        want = read_settings().get("autostart", True)
+        if want and not autostart_enabled():
+            set_autostart(True, self.service.root)
+        elif not want and autostart_enabled():
+            set_autostart(False, self.service.root)
+
     def run(self) -> int:
         if not acquire_single_instance():
             print("托盘图标已经在运行了（双击了两次？），这次就不重复开。")
             return 0
+        self.sync_autostart()
         if self._should_start:
             try:
                 self.service.start()

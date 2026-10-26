@@ -240,6 +240,60 @@ main {
   word-break: break-all;
 }
 
+/* ---- 设置 ---- */
+
+.settings { margin-bottom: 18px; }
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+}
+.setting-row:first-of-type { border-top: none; }
+
+.setting-text { flex: 1; min-width: 0; }
+.setting-name { font-weight: 600; font-size: 14px; }
+.setting-hint {
+  font-size: 12px;
+  color: var(--dimmer);
+  margin-top: 3px;
+  word-break: break-all;
+}
+.setting-row:last-child .setting-hint {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  color: var(--dim);
+}
+
+.switch { position: relative; width: 44px; height: 25px; flex: none; cursor: pointer; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch .slider {
+  position: absolute;
+  inset: 0;
+  background: #232939;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  transition: background .18s, border-color .18s;
+}
+.switch .slider::before {
+  content: "";
+  position: absolute;
+  width: 19px;
+  height: 19px;
+  left: 2px;
+  top: 2px;
+  background: var(--dim);
+  border-radius: 50%;
+  transition: transform .18s, background .18s;
+}
+.switch input:checked + .slider {
+  background: linear-gradient(160deg, #6366f1, #7c5cff);
+  border-color: transparent;
+}
+.switch input:checked + .slider::before { transform: translateX(19px); background: #fff; }
+.switch input:focus-visible + .slider { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 /* ---- 应用列表 ---- */
 
 .section-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 12px; }

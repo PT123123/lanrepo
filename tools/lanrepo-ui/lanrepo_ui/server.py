@@ -28,6 +28,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import __version__
+from .autostart import autostart_commandline, autostart_enabled, set_autostart
+from .config import read_settings, write_settings
 from .mdns import MdnsAdvertiser
 from .netinfo import LanAddresses
 from .publish import find_fdroid, find_lanpub, publish_apk
@@ -182,6 +184,24 @@ class RepoService:
             "mdnsRunning": self.mdns.running,
         }
 
+    # ---- 设置 -------------------------------------------------------------
+
+    def settings(self) -> dict:
+        values = read_settings()
+        return {
+            "autostart": bool(values.get("autostart", True)),
+            "autostartActive": autostart_enabled(),
+            "autostartCommand": autostart_commandline(self.root),
+        }
+
+    def update_settings(self, patch: dict) -> dict:
+        """改设置。目前只有开机自启一项，它要同时动配置和注册表。"""
+        if "autostart" in patch:
+            want = bool(patch["autostart"])
+            write_settings({"autostart": want})
+            set_autostart(want, self.root)
+        return self.settings()
+
     def status(self) -> dict:
         packages = load_packages(self.root)
         stats = repo_stats(self.root)
@@ -213,6 +233,7 @@ class RepoService:
                 "androidHome": os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or "",
             },
             "network": urls,
+            "settings": self.settings(),
             "packages": [p.to_dict() for p in packages],
         }
 
@@ -300,6 +321,9 @@ class RepoHandler(BaseHTTPRequestHandler):
         if path == "/api/packages":
             self._json(200, {"packages": [p.to_dict() for p in load_packages(self.service.root)]})
             return
+        if path == "/api/settings":
+            self._json(200, self.service.settings())
+            return
         if path.startswith("/api/job/"):
             job_id = path[len("/api/job/"):]
             job = self.service.get_job(job_id)
@@ -324,7 +348,35 @@ class RepoHandler(BaseHTTPRequestHandler):
         if path == "/api/upload":
             self._handle_upload(parts.query)
             return
+        if path == "/api/settings":
+            self._handle_settings()
+            return
         self._not_found()
+
+    def _handle_settings(self) -> None:
+        """改设置（目前只有开机自启）。
+
+        动的是这台电脑自己的注册表，所以只接受本机请求。
+        """
+        if not self._is_loopback():
+            self._json(403, {"error": "改设置只接受来自本机的请求"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        patch: dict = {}
+        if length > 0:
+            try:
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (OSError, ValueError, UnicodeDecodeError) as err:
+                self._json(400, {"error": f"请求体不是合法 JSON：{err}"})
+                return
+            if not isinstance(payload, dict):
+                self._json(400, {"error": "请求体应该是一个对象"})
+                return
+            patch = payload
+        self._json(200, self.service.update_settings(patch))
 
     # ---- 静态资源 ---------------------------------------------------------
 
