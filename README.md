@@ -10,11 +10,11 @@
 lanrepo/
 ├── docs/integration.md      给各项目看的接入说明（契约 + 一行命令 + 排错）
 ├── tools/lanpub/            lanpub CLI：装在 PATH 上的发布入口
-├── tools/lanrepo-ui/        lanrepo-ui：浏览器管理界面 + Windows 托盘图标
+├── tools/lanrepo-rs/        lanrepo：Rust 单文件（浏览器管理界面 + 托盘图标 + mDNS）
 ├── tools/apksigner-shim/    apksigner.exe 垫片（见坑 1）
 ├── scripts/lan-repo.ps1     实现：收包 + 建密钥 + 跑 fdroid update
-├── scripts/serve.ps1        实现：起静态服务（有 lanrepo-ui 就用它，否则退回 caddy）
-├── scripts/mdns-responder.ps1 mDNS 响应器：发布仓库当前网卡 IP 和端口
+├── scripts/serve.ps1        实现：起静态服务（有 lanrepo 就用它，否则退回 caddy）
+├── scripts/mdns-responder.ps1 mDNS 响应器（caddy 老路才用；lanrepo 内置了 mDNS）
 ├── justfile                 本机别名：init / add / status / serve / tray
 ├── config.yml               init 生成，指向 SDK / apksigner / repo_pubkey（不进 git）
 ├── repo/                    仓库本体：APK + index.xml + index-v2.json（web 根，不进 git）
@@ -29,7 +29,7 @@ uv tool install <lanrepo 目录>/tools/lanpub   # 把发布命令装进 ~/.local
 lanpub config <lanrepo 目录>                  # 记下仓库根，之后任何目录都能直接敲 lanpub
 lanpub init                                   # 建仓库密钥、写 config.yml、装 fdroidserver
 
-uv tool install <lanrepo 目录>/tools/lanrepo-ui   # 浏览器界面 + 托盘图标（可选，但推荐）
+cargo install --path <lanrepo 目录>/tools/lanrepo-rs   # 浏览器界面 + 托盘图标（可选，但推荐）
 ```
 
 ## 日常
@@ -53,17 +53,21 @@ just tray                          # 托盘图标 + 服务（常驻后台，推�
 
 ## 浏览器管理界面 + 托盘图标
 
-`lanrepo-ui` 是这个仓库的管理前端：**一个 HTTP 服务同时干两活** —— 把 `repo/` 开放给手机
+`lanrepo` 是这个仓库的管理前端：**一个 HTTP 服务同时干两活** —— 把 `repo/` 开放给手机
 （F-Droid 索引 + APK 下载，带 Range 支持），同时在 `/` 上给出浏览器管理界面。
 
-```sh
-uv tool install <lanrepo 目录>/tools/lanrepo-ui
+它是一个 **Rust 写的单文件程序**（`lanrepo.exe`，约 680 KB），没有 Python 运行时，
+常驻内存十几 MB。mDNS 广播、计划任务、网卡枚举全是原生 API 实现，
+不额外拉起 `pythonw` 或 `powershell.exe` 子进程。
 
-lanrepo-ui tray          # 托盘图标 + 服务（常驻，推荐）
-lanrepo-ui tray --background   # 静默在后台起，不弹控制台窗口
-lanrepo-ui serve         # 只起服务，前台跑（Ctrl+C 停）
-lanrepo-ui status        # 命令行看一眼仓库状态
-lanrepo-ui open          # 用默认浏览器打开管理界面
+```sh
+cargo install --path <lanrepo 目录>/tools/lanrepo-rs
+
+lanrepo tray          # 托盘图标 + 服务（常驻，推荐）
+lanrepo serve         # 只起服务，前台跑（Ctrl+C 停）
+lanrepo status        # 命令行看一眼仓库状态
+lanrepo open          # 用默认浏览器打开管理界面
+lanrepo autostart status|enable|disable|start   # 管理开机自启的 Windows 计划任务
 ```
 
 或者用别名：`just tray` / `just lan tray`（父目录的 `just tray` 也一样）。
@@ -79,7 +83,7 @@ lanrepo-ui open          # 用默认浏览器打开管理界面
   开关直接改 Windows 计划任务 `ObtainAPK-LanRepo`，和托盘菜单里的「开机自启」
   是同一个东西，两边状态同步。
   计划任务由系统托管：托盘意外崩了会被自动拉起，也不会因为关掉终端就消失。
-  手动管理用 `lanrepo-ui autostart status|enable|disable|start`。
+  手动管理用 `lanrepo autostart status|enable|disable|start`。
 
 ### 托盘图标
 
@@ -100,8 +104,8 @@ lanrepo-ui open          # 用默认浏览器打开管理界面
   换成这个服务后手机不用重新配。
 - **上传只接受本机请求**：局域网其它设备只能下载，不能往仓库里塞东西。
 - **明文 HTTP、无鉴权**，和 caddy 时代一样，只适合内网。
-- `lanrepo-ui serve` 和旧的 `just lan serve`（caddy）共用 8080 端口，只能起一个；
-  `scripts/serve.ps1` 现在优先用 `lanrepo-ui`，没装才退回 caddy。
+- `lanrepo serve` 和旧的 `just lan serve`（caddy）共用 8080 端口，只能起一个；
+  `scripts/serve.ps1` 现在优先用 `lanrepo`，没装才退回 caddy。
 - 界面里大部分应用没有真图标（Flutter 的 release 包资源名被 R8 混淆过，
   图标从 APK 里提不出来），没图标的用首字母徽章顶上。
 

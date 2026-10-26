@@ -25,12 +25,12 @@ serve port=PORT:
 
 # 浏览器管理界面 + Windows 托盘图标（常驻后台）
 tray port=PORT:
-	lanrepo-ui tray --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+	lanrepo tray --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 # 只开界面不起托盘（前台）
 ui port=PORT:
-	lanrepo-ui serve --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+	lanrepo serve --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 # 看仓库状态（不依赖 PowerShell 脚本）
 status-ui port=PORT:
-	lanrepo-ui status --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+	lanrepo status --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }

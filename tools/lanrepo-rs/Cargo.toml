@@ -1,0 +1,46 @@
+[package]
+name = "lanrepo"
+version = "0.2.0"
+edition = "2021"
+description = "局域网 F-Droid 仓库的 Web 管理界面 + Windows 托盘图标"
+license = "GPL-3.0"
+
+[[bin]]
+name = "lanrepo"
+path = "src/main.rs"
+
+[dependencies]
+chrono = "0.4"
+muda = "0.17"
+tray-icon = "0.21"
+mdns-sd = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "0.62"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

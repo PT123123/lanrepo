@@ -10,3 +10,7 @@ __pycache__/
 *.egg-info/
 /build/
 /dist/
+
+# Rust 工程（lanrepo-rs）
+/tools/lanrepo-rs/target/
+/tools/lanrepo-rs/examples/target/
