@@ -11,6 +11,7 @@ use mdns_sd::{ServiceDaemon, ServiceInfo};
 pub struct MdnsAdvertiser {
     daemon: Option<ServiceDaemon>,
     full_name: Option<String>,
+    address: Option<Ipv4Addr>,
 }
 
 impl MdnsAdvertiser {
@@ -18,6 +19,7 @@ impl MdnsAdvertiser {
         Self {
             daemon: None,
             full_name: None,
+            address: None,
         }
     }
 
@@ -25,11 +27,16 @@ impl MdnsAdvertiser {
         self.daemon.is_some()
     }
 
+    pub fn address(&self) -> Option<Ipv4Addr> {
+        self.address
+    }
+
     /// 在指定地址上广播 `_obtainapk._tcp.local`。
     pub fn start(&mut self, address: Ipv4Addr, port: u16) -> bool {
-        if self.daemon.is_some() {
+        if self.daemon.is_some() && self.address == Some(address) {
             return true;
         }
+        self.stop();
 
         let daemon = match ServiceDaemon::new() {
             Ok(d) => d,
@@ -67,6 +74,7 @@ impl MdnsAdvertiser {
         // 这里只把它 hold 住，drop 时自动 shutdown。
         self.daemon = Some(daemon);
         self.full_name = Some(full_name);
+        self.address = Some(address);
         true
     }
 
@@ -75,6 +83,7 @@ impl MdnsAdvertiser {
             let _ = daemon.unregister(&name);
             let _ = daemon.shutdown();
         }
+        self.address = None;
     }
 }
 

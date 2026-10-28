@@ -22,7 +22,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::json;
@@ -106,6 +106,7 @@ pub struct RepoService {
     pub autostart_cache: Arc<Mutex<Option<(SystemTime, bool)>>>,
     /// 停止标志：置 true 后 HTTP 线程退出、端口释放。
     stop_flag: Arc<AtomicBool>,
+    mdns_monitor_started: AtomicBool,
 }
 
 impl RepoService {
@@ -123,6 +124,7 @@ impl RepoService {
             log_lines: Arc::new(Mutex::new(Vec::new())),
             autostart_cache: Arc::new(Mutex::new(None)),
             stop_flag: Arc::new(AtomicBool::new(false)),
+            mdns_monitor_started: AtomicBool::new(false),
         }
     }
 
@@ -301,6 +303,7 @@ pub fn serve(service: Arc<RepoService>) -> std::io::Result<()> {
         *v = Some(SystemTime::now());
     }
     service.start_mdns();
+    service.start_mdns_monitor();
 
     let service_for_loop = Arc::clone(&service);
     let stop_flag = Arc::clone(&service.stop_flag);
@@ -338,15 +341,54 @@ pub fn serve(service: Arc<RepoService>) -> std::io::Result<()> {
 
 impl RepoService {
     fn start_mdns(&self) {
-        for ip in self.lan.current() {
-            let mut mdns = match self.mdns.lock() {
-                Ok(m) => m,
-                Err(e) => e.into_inner(),
-            };
+        self.refresh_mdns();
+    }
+
+    fn refresh_mdns(&self) {
+        let ips = self.lan.current();
+        let preferred = ips.first().copied();
+        let mut mdns = match self.mdns.lock() {
+            Ok(m) => m,
+            Err(e) => e.into_inner(),
+        };
+
+        if mdns.running() && mdns.address() == preferred {
+            return;
+        }
+        mdns.stop();
+
+        for ip in ips {
             if mdns.start(ip, self.port) {
-                break;
+                return;
             }
-            eprintln!("[mdns] 在 {ip} 上广播失败，换下一个地址");
+            eprintln!("[mdns] 在 {ip} 上广播失败，稍后重试");
+        }
+    }
+
+    fn start_mdns_monitor(self: &Arc<Self>) {
+        if self
+            .mdns_monitor_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+
+        let service = Arc::downgrade(self);
+        let result = std::thread::Builder::new()
+            .name("lanrepo-mdns-monitor".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let Some(service) = service.upgrade() else {
+                    break;
+                };
+                if !service.stop_flag.load(Ordering::SeqCst) {
+                    service.refresh_mdns();
+                }
+            });
+        if let Err(error) = result {
+            self.mdns_monitor_started.store(false, Ordering::SeqCst);
+            eprintln!("[mdns] 无法启动广播监视线程：{error}");
         }
     }
 }
