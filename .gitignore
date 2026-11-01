@@ -14,3 +14,4 @@ __pycache__/
 # Rust 工程（lanrepo-rs）
 /tools/lanrepo-rs/target/
 /tools/lanrepo-rs/examples/target/
+icons-cache/
