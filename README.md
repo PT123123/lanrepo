@@ -38,6 +38,8 @@ cargo install --path <lanrepo 目录>/tools/lanrepo-rs   # 浏览器界面 + 托
 lanpub serve                       # 常驻：前台起服务，Ctrl+C 才停
 lanpub add <项目>/app-release.apk  # 每次某个项目构建完跑，服务不用重启
 lanpub status                      # 索引里有哪些包、versionCode、本机局域网地址
+lanpub help                        # 快速上手：首次配置、发布 APK、项目接入
+lanpub help add                    # add 详细用法、路径示例和预检说明
 
 just tray                          # 托盘图标 + 服务（常驻后台，推荐日常用这个）
 ```
@@ -56,9 +58,20 @@ just tray                          # 托盘图标 + 服务（常驻后台，推�
 `lanrepo` 是这个仓库的管理前端：**一个 HTTP 服务同时干两活** —— 把 `repo/` 开放给手机
 （F-Droid 索引 + APK 下载，带 Range 支持），同时在 `/` 上给出浏览器管理界面。
 
-它是一个 **Rust 写的单文件程序**（`lanrepo.exe`，约 680 KB），没有 Python 运行时，
+它是一个 **Rust 写的单文件程序**（`lanrepo.exe`，约 770 KB），没有 Python 运行时，
 常驻内存十几 MB。mDNS 广播、计划任务、网卡枚举全是原生 API 实现，
 不额外拉起 `pythonw` 或 `powershell.exe` 子进程。
+
+**没有控制台黑框**：编译成 GUI 子系统，计划任务登录拉起、看门狗每 5 分钟
+巡检都不弹窗口。从终端里敲 `lanrepo status` 等子命令照样能看输出
+（进程会自己接到父控制台上），重定向和管道也不受影响。
+
+**exe 自带图标和版本信息**：用的就是安卓端 ObtainAPK 的启动图标
+（源文件 `tools/lanrepo-rs/assets/source_icon.png`，由安卓工程的
+`ic_launcher_foreground.png` 按桌面渲染比例合成），资源管理器、任务管理器里
+和手机上的应用一眼对应，进程显示名是「lanrepo — ObtainAPK 局域网仓库」。
+托盘图标也是同一张图，`assets/make_icon.py` 从源图生成 ico 和托盘用的
+raw RGBA，`build.rs` 经 winresource 嵌入。
 
 ```sh
 cargo install --path <lanrepo 目录>/tools/lanrepo-rs
@@ -77,7 +90,9 @@ lanrepo autostart status|enable|disable|start   # 管理开机自启的 Windows 
 - **看状态**：应用数、构建数、仓库体积、索引更新时间、局域网地址（一键复制）。
 - **拖 APK 进去入仓**：拖到上传区就走完整流程（aapt 预检 → 收包 → 重建索引），
   出结论 `递增` / `新包` / `重复` / `撞车`，不用切终端。
-- **看应用列表**：图标、名称、包名、versionName/versionCode、体积、历史版本逐个下。
+- **看应用列表**：响应式多列卡片（手机 1 列 → 宽屏 3-4 列），带搜索框，
+  每个应用都有真图标、名称、包名、versionName/versionCode、体积、历史版本逐个下。
+  顶栏 logo 和浏览器标签页图标就是应用自己的袋形图标。
 - **地址不用背**：界面直接给出「手机端填这个地址」，旁边还有本机地址。
 - **设置区**：管理界面里有个「设置」卡片，带**开机自启**开关（默认打开），
   开关直接改 Windows 计划任务 `ObtainAPK-LanRepo`，和托盘菜单里的「开机自启」
@@ -95,7 +110,7 @@ lanrepo autostart status|enable|disable|start   # 管理开机自启的 Windows 
 | 开机自启 | 注册成 Windows 计划任务 `ObtainAPK-LanRepo`（登录时触发，由系统托管，意外退出会被拉回来） |
 | 退出 | 退出托盘，服务一起停 |
 
-图标本身能看出状态：紫色 = 服务在跑，灰色 = 停着。
+图标本身能看出状态：彩色 = 服务在跑，灰阶 = 停着。
 
 ### 几个边界
 
@@ -106,8 +121,12 @@ lanrepo autostart status|enable|disable|start   # 管理开机自启的 Windows 
 - **明文 HTTP、无鉴权**，和 caddy 时代一样，只适合内网。
 - `lanrepo serve` 和旧的 `just lan serve`（caddy）共用 8080 端口，只能起一个；
   `scripts/serve.ps1` 现在优先用 `lanrepo`，没装才退回 caddy。
-- 界面里大部分应用没有真图标（Flutter 的 release 包资源名被 R8 混淆过，
-  图标从 APK 里提不出来），没图标的用首字母徽章顶上。
+- **应用图标是真的**：fdroidserver 对 R8 资源混淆过的包（Flutter release 常态）
+  提不出图标，lanrepo 自己兜底：解析二进制 manifest 拿图标资源 ID，查
+  resources.arsc 解析成真实文件路径，从 APK 里掏出图标——位图直接透传，
+  自适应图标在服务端合成（背景色 + 前景缩到 96px 出 PNG），矢量 drawable
+  转成 SVG 交给浏览器渲染。结果缓存在 `icons-cache/`（懒提取，界面拉到才提），
+  实在提不出来的才用首字母徽章。
 
 
 ## 三个 Windows 专属的坑

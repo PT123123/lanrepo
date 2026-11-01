@@ -220,29 +220,83 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="lanpub",
         description="把本机构建的 APK 发布到局域网 F-Droid 仓库",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""快速上手（在你的项目目录里执行）：
+  lanpub add build/app/outputs/flutter-apk/app-release.apk
+  lanpub add app/build/outputs/apk/release/app-release.apk
+  lanpub add a.apk b.apk              一次发布多个包
+  lanpub status                      检查包名和 versionCode 是否入仓
+
+每台机器首次配置（已有配置可跳过）：
+  lanpub config <lanrepo目录>         记住仓库根，之后任意目录都能发布
+  lanpub init                         初始化仓库密钥、配置和工具链
+  lanpub serve                        前台启动服务，默认端口 8080
+
+项目接入：构建成功后执行 lanpub add <本轮APK路径> 即可；服务不用重启。
+请递增 versionCode、保持包名和签名稳定，优先发布 universal APK。
+查看详细用法：lanpub help add（也支持 lanpub add --help）。""",
     )
     parser.add_argument("--version", action="version", version=f"lanpub {VERSION}")
     parser.add_argument("--repo", help="临时指定仓库根，覆盖配置里的记录")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_add = sub.add_parser("add", help="收包并重扫索引：lanpub add <apk 路径...>")
-    p_add.add_argument("apks", nargs="+")
+    p_help = sub.add_parser("help", help="查看快速上手或某个命令的详细用法")
+    p_help.add_argument("topic", nargs="?", choices=["add", "init", "status", "serve", "config"],
+                        help="例如：lanpub help add；不带命令则显示总帮助")
+
+    p_add = sub.add_parser(
+        "add", help="收包并重扫索引：lanpub add <apk 路径...>",
+        description="把本轮构建的 APK 发布到仓库：先预检包名/versionCode，再收包并重建索引。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''示例（在项目目录里执行，路径相对当前目录）：
+  lanpub add build/app/outputs/flutter-apk/app-release.apk
+  lanpub add app/build/outputs/apk/release/app-release.apk
+  lanpub add "build output/app-release.apk"    路径含空格时加引号
+  lanpub add a.apk b.apk                       一次发布多个包
+  lanpub --repo "C:/work/lanrepo" add app.apk   临时指定仓库根
+
+入仓前：
+  每次新构建请递增 versionCode；包名和签名要保持稳定。
+  优先发布 universal APK，避免同 versionCode 的 per-ABI 分包互相覆盖。
+  设置 ANDROID_HOME 指向 Android SDK 才能启用 aapt 预检。
+
+预检结果：
+  新包/递增：继续入仓；重复：相同内容会跳过。
+  撞车：同包名同 versionCode 但内容不同，会拒绝；递增 versionCode 后重投。
+  落后：仍可入仓，但手机不会将旧版本作为更新。
+  --force 会绕过预检拒绝，优先修正 versionCode 后重新构建。
+
+发布后执行 lanpub status 核对包名和版本，手机启动或下拉刷新即可同步。
+仓库服务不用重启；本命令不会替你构建、修改版本号或签名 APK。''',
+    )
+    p_add.add_argument("apks", nargs="+", metavar="APK", help="一个或多个本轮构建产物的路径")
     p_add.add_argument("--force", action="store_true", help="预检不过也强行入仓")
     p_add.set_defaults(func=cmd_add)
 
-    sub.add_parser("init", help="一次性建密钥和 config.yml").set_defaults(
+    sub.add_parser("init", help="一次性建密钥和 config.yml",
+                   description="先用 lanpub config <lanrepo目录> 指定仓库，再执行 lanpub init 安装 fdroidserver、建立仓库密钥并写入 config.yml。").set_defaults(
         func=lambda a: cmd_passthrough(a, "lan-repo.ps1", "init"))
-    sub.add_parser("status", help="看索引内容和仓库状态").set_defaults(
+    sub.add_parser("status", help="看索引内容和仓库状态",
+                   description="发布后执行 lanpub status：核对索引里的包名、versionCode 和文件是否齐全，并查看仓库工具链和局域网地址。").set_defaults(
         func=lambda a: cmd_passthrough(a, "lan-repo.ps1", "status"))
-    p_serve = sub.add_parser("serve", help="前台起局域网静态服务")
-    p_serve.add_argument("port", nargs="?", type=int, default=None)
+    p_serve = sub.add_parser("serve", help="前台起局域网静态服务",
+                             description="前台运行仓库服务，Ctrl+C 停止；例如 lanpub serve 8090。已有托盘服务时无需重复启动。")
+    p_serve.add_argument("port", nargs="?", type=int, default=None, help="监听端口，默认 8080")
     p_serve.set_defaults(func=cmd_serve)
 
-    p_config = sub.add_parser("config", help="显示或设置仓库根（不带参数=显示）")
-    p_config.add_argument("path", nargs="?")
+    p_config = sub.add_parser("config", help="显示或设置仓库根（不带参数=显示）",
+                              description="每台机器配置一次：lanpub config <lanrepo目录>。该目录应包含 scripts/lan-repo.ps1，之后可在任意项目目录发布。")
+    p_config.add_argument("path", nargs="?", help="仓库根目录；省略时显示已记录的位置")
     p_config.set_defaults(func=cmd_config)
 
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        parser.print_help()
+        return 0
     args = parser.parse_args(argv)
+    if args.command == "help":
+        (sub.choices[args.topic] if args.topic else parser).print_help()
+        return 0
     return args.func(args)
 
 
