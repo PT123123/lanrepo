@@ -2,6 +2,14 @@
 //!
 //! 单进程、单二进制：不依赖 Python 运行时，也不拉任何常驻子进程。
 //!
+//! 编译成 GUI 子系统（`windows_subsystem = "windows"`）：计划任务登录拉起、
+//! 看门狗每 5 分钟跑一次，都不许弹控制台黑框。代价是进程默认没有 std 句柄，
+//! 所以 `main()` 第一步做 `ensure_stdio()`：
+//!
+//! - 从终端启动 → 接到父进程控制台，`lanrepo status` 照常能看输出；
+//! - 从计划任务 / 双击启动 → std 指到 NUL，`println!` 静默丢弃（也不 panic）；
+//! - 已经带句柄（管道 / 重定向）→ 原样保留，`lanrepo status > x.json` 照常工作。
+//!
 //! 子命令：
 //!
 //! ```text
@@ -16,6 +24,9 @@
 //! lanrepo watchdog          看门狗：托盘不在就拉回来
 //! ```
 
+#![windows_subsystem = "windows"]
+
+mod apkicon;
 mod autostart;
 mod config;
 mod icon;
@@ -28,6 +39,7 @@ mod server;
 mod tray;
 mod web;
 
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,9 +50,52 @@ use crate::tray::{TrayAction, TrayApp};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() {
+    ensure_stdio();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = run(&args);
     std::process::exit(code);
+}
+
+/// GUI 子系统进程默认没有 std 句柄，`println!` 一写就 panic。
+/// 这里按需把句柄补上，规则见模块头注释。
+fn ensure_stdio() {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{
+        AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    unsafe {
+        // 父进程有控制台（从终端启动）就接上去；没有（计划任务/双击）就落空。
+        let attached = AttachConsole(ATTACH_PARENT_PROCESS).is_ok();
+
+        for (id, console_name) in [
+            (STD_INPUT_HANDLE, "CONIN$"),
+            (STD_OUTPUT_HANDLE, "CONOUT$"),
+            (STD_ERROR_HANDLE, "CONOUT$"),
+        ] {
+            // 已经有句柄的（管道 / 重定向）不动，保住 `> x.json` 和被调用方捕获输出的能力。
+            let has_handle = match GetStdHandle(id) {
+                Ok(h) => !h.is_invalid() && !h.0.is_null(),
+                Err(_) => false,
+            };
+            if has_handle {
+                continue;
+            }
+            let path = if attached { console_name } else { "NUL" };
+            let Ok(file) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(path)
+            else {
+                continue;
+            };
+            let handle = HANDLE(file.as_raw_handle());
+            let _ = SetStdHandle(id, handle);
+            // 句柄交给进程级 std 表，File 本身故意泄漏，保证句柄一直有效。
+            std::mem::forget(file);
+        }
+    }
 }
 
 fn run(args: &[String]) -> i32 {
@@ -57,6 +112,23 @@ fn run(args: &[String]) -> i32 {
             cmd_autostart(sub)
         }
         "watchdog" => cmd_watchdog(),
+        "icontest" => {
+            // 调试用：lanrepo icontest <apk 路径>，打印图标提取结果
+            let Some(apk) = args.get(1) else {
+                eprintln!("用法：lanrepo icontest <apk>");
+                return 2;
+            };
+            match crate::apkicon::extract_from_apk(std::path::Path::new(apk)) {
+                Some(a) => {
+                    println!("OK ext={} bytes={}", a.ext, a.data.len());
+                    0
+                }
+                None => {
+                    println!("FAIL 提取不出图标");
+                    1
+                }
+            }
+        }
         "--version" | "-V" | "version" => {
             println!("lanrepo {VERSION}");
             0
@@ -314,10 +386,14 @@ fn copy_lan_url(service: &Arc<RepoService>) {
 }
 
 /// Windows 上最省事、最不挑终端的做法：喂给 clip.exe。
+///
+/// 本进程是 GUI 子系统，控制台子进程不再有现成控制台可继承，
+/// 不加 CREATE_NO_WINDOW 的话每次复制都会闪一个黑框。
 fn copy_to_clipboard(text: &str) -> bool {
     use std::io::Write;
     let mut child = match std::process::Command::new("clip")
         .stdin(std::process::Stdio::piped())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn()
     {
         Ok(c) => c,

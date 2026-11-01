@@ -110,7 +110,7 @@ impl TrayApp {
             .with_menu(Box::new(self.build_menu()))
             .with_tooltip("ObtainAPK 局域网仓库")
             .with_menu_on_left_click(false)
-            .with_icon(make_icon(64, self.service.running()))
+            .with_icon(make_icon(self.service.running()))
             .build()
             .map_err(|e| format!("建托盘图标失败：{e}"))?;
 
@@ -124,7 +124,7 @@ impl TrayApp {
     pub fn refresh(&self) {
         let Ok(slot) = self.icon.lock() else { return };
         let Some(tray) = slot.as_ref() else { return };
-        let _ = tray.set_icon(Some(make_icon(64, self.service.running())));
+        let _ = tray.set_icon(Some(make_icon(self.service.running())));
         let _ = tray.set_menu(Some(Box::new(self.build_menu())));
     }
 

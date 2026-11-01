@@ -64,6 +64,9 @@ pub struct Job {
     pub error: String,
     #[serde(rename = "exitCode")]
     pub exit_code: i32,
+    /// 结束时间（不进 JSON），给历史清理用。
+    #[serde(skip_serializing)]
+    pub finished_at: Option<SystemTime>,
 }
 
 impl Job {
@@ -76,7 +79,41 @@ impl Job {
             verdict: String::new(),
             error: String::new(),
             exit_code: -1,
+            finished_at: None,
         }
+    }
+}
+
+/// 已结束任务在内存里留多少个。拖拽上传的历史可以翻，但不许只进不出。
+const MAX_FINISHED_JOBS: usize = 20;
+
+/// 已结束任务最多留 1 小时，之后就算没满 20 个也清。
+const FINISHED_JOB_TTL: u64 = 3600;
+
+/// 任务历史的清理规则：已结束的最多留 `MAX_FINISHED_JOBS` 个、
+/// 最多留 `FINISHED_JOB_TTL` 秒，pending/running 的不动。
+/// 上传接口每次插新任务时顺手清一遍，不然 jobs 这个 HashMap
+/// 只进不出，常驻几个月就是个慢泄漏（每条历史还带着完整输出日志）。
+fn prune_jobs(jobs: &mut HashMap<String, Job>) {
+    let now = SystemTime::now();
+    jobs.retain(|_, j| match j.finished_at {
+        Some(t) => now
+            .duration_since(t)
+            .map(|d| d.as_secs() < FINISHED_JOB_TTL)
+            .unwrap_or(false),
+        None => true,
+    });
+    let mut finished: Vec<(SystemTime, String)> = jobs
+        .iter()
+        .filter_map(|(id, j)| j.finished_at.map(|t| (t, id.clone())))
+        .collect();
+    if finished.len() <= MAX_FINISHED_JOBS {
+        return;
+    }
+    finished.sort();
+    let excess = finished.len() - MAX_FINISHED_JOBS;
+    for (_, id) in finished.into_iter().take(excess) {
+        jobs.remove(&id);
     }
 }
 
@@ -100,13 +137,23 @@ pub struct RepoService {
     pub jobs: Arc<Mutex<HashMap<String, Job>>>,
     pub lan: LanAddresses,
     pub mdns: Arc<Mutex<crate::mdns::MdnsAdvertiser>>,
-    pub log_lines: Arc<Mutex<Vec<String>>>,
+    /// 索引解析缓存。界面每 8 秒轮询 /api/status，文件没变（mtime + 大小）
+    /// 就不重读 index-v2.json，省掉每轮的全量读盘 + 解析。
+    packages_cache: Mutex<Option<PackageCache>>,
     /// 开机自启状态的缓存秒数。界面每 8 秒轮询一次，
     /// 每次都去问 Windows 计划任务太频繁了。
     pub autostart_cache: Arc<Mutex<Option<(SystemTime, bool)>>>,
     /// 停止标志：置 true 后 HTTP 线程退出、端口释放。
     stop_flag: Arc<AtomicBool>,
+    /// mDNS 监视线程只启动一次；托盘停止/重启 HTTP 服务时继续复用。
     mdns_monitor_started: AtomicBool,
+}
+
+/// 一份索引解析结果的缓存条目。
+struct PackageCache {
+    modified: SystemTime,
+    len: u64,
+    packages: Arc<Vec<crate::repo::Package>>,
 }
 
 impl RepoService {
@@ -121,11 +168,40 @@ impl RepoService {
             jobs: Arc::new(Mutex::new(HashMap::new())),
             lan: LanAddresses::new(),
             mdns: Arc::new(Mutex::new(crate::mdns::MdnsAdvertiser::new())),
-            log_lines: Arc::new(Mutex::new(Vec::new())),
+            packages_cache: Mutex::new(None),
             autostart_cache: Arc::new(Mutex::new(None)),
             stop_flag: Arc::new(AtomicBool::new(false)),
             mdns_monitor_started: AtomicBool::new(false),
         }
+    }
+
+    /// 仓库索引的解析结果，按 index-v2.json 的 mtime + 大小缓存。
+    ///
+    /// 索引本体永远在磁盘上，这里只留解析后的紧凑结构（几十 KB 量级）；
+    /// 文件一变（fdroid update 重写过索引）就整份重读。
+    pub fn packages(&self) -> Arc<Vec<crate::repo::Package>> {
+        let index_file = self.root.join("repo").join("index-v2.json");
+        let stamp = std::fs::metadata(&index_file)
+            .ok()
+            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        if let Ok(cache) = self.packages_cache.lock() {
+            if let (Some(cached), Some((modified, len))) = (cache.as_ref(), stamp) {
+                if cached.modified == modified && cached.len == len {
+                    return Arc::clone(&cached.packages);
+                }
+            }
+        }
+        let packages = Arc::new(load_packages(&self.root));
+        if let Some((modified, len)) = stamp {
+            if let Ok(mut cache) = self.packages_cache.lock() {
+                *cache = Some(PackageCache {
+                    modified,
+                    len,
+                    packages: Arc::clone(&packages),
+                });
+            }
+        }
+        packages
     }
 
     /// 停掉 HTTP 服务，释放端口。
@@ -215,7 +291,7 @@ impl RepoService {
     }
 
     pub fn status(&self) -> serde_json::Value {
-        let packages = load_packages(&self.root);
+        let packages = self.packages();
         let stats = repo_stats(&self.root);
         let build_count: usize = packages.iter().map(|p| p.versions.len()).sum();
         let uptime = self.started_at().and_then(|t| {
@@ -558,7 +634,7 @@ fn handle_get(
     }
     if path == "/api/packages" {
         let packages: Vec<serde_json::Value> =
-            load_packages(&service.root).iter().map(package_json).collect();
+            service.packages().iter().map(package_json).collect();
         return write_json(stream, 200, &json!({ "packages": packages }));
     }
     if path == "/api/settings" {
@@ -579,7 +655,99 @@ fn handle_get(
         return write_status(stream, 204, "image/x-icon", b"", with_body);
     }
 
+    // 应用图标兜底：/icon/<包名>。索引里有 fdroid 提的图标就轮不到它，
+    // 它兜的是 R8 混淆资源那种 fdroid 提不出来的包（详见 apkicon.rs）。
+    if let Some(pkg) = path.strip_prefix("/icon/") {
+        return serve_app_icon(stream, service, pkg, request, with_body);
+    }
+
     serve_repo_path(stream, service, path, request, with_body)
+}
+
+/// /icon/<包名>：优先磁盘缓存（icons-cache/<包>_<vcode>.<ext>），
+/// 没有就从最新版本的 APK 里懒提取一次再落盘。
+fn serve_app_icon(
+    stream: &mut TcpStream,
+    service: &Arc<RepoService>,
+    pkg_raw: &str,
+    request: &Request,
+    with_body: bool,
+) -> std::io::Result<()> {
+    let pkg = percent_decode(pkg_raw);
+    let valid = !pkg.is_empty()
+        && !pkg.contains("..")
+        && pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'$');
+    let packages = service.packages();
+    let pkg_entry = valid.then(|| packages.iter().find(|p| p.id == pkg)).flatten();
+    let Some(entry) = pkg_entry else {
+        return write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body);
+    };
+    let Some(latest) = entry.latest() else {
+        return write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body);
+    };
+    let vcode = latest.version_code;
+
+    let cache_dir = service.root.join("icons-cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    for ext in ["svg", "png", "webp"] {
+        let cached = cache_dir.join(format!("{pkg}_{vcode}.{ext}"));
+        if cached.is_file() {
+            return serve_file(stream, &cached, request, with_body);
+        }
+    }
+
+    // 提取加全局锁：并发首访同一个包时只提一次。
+    static ICON_EXTRACT: Mutex<()> = Mutex::new(());
+    let guard = match ICON_EXTRACT.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    for ext in ["svg", "png", "webp"] {
+        let cached = cache_dir.join(format!("{pkg}_{vcode}.{ext}"));
+        if cached.is_file() {
+            drop(guard);
+            return serve_file(stream, &cached, request, with_body);
+        }
+    }
+    // 索引里的 file 名带前导斜杠（fdroid 的写法），join 前必须剥掉，
+    // 否则 Path::join 会把整个前缀替换成盘根，指向不存在的 C:\xxx.apk。
+    let apk_path = service.repo_dir.join(latest.file.trim_start_matches('/'));
+    let asset = crate::apkicon::extract_from_apk(&apk_path).and_then(|a| {
+        let target = cache_dir.join(format!("{pkg}_{vcode}.{}", a.ext));
+        let tmp = cache_dir.join(format!(
+            ".tmp-{pkg}-{vcode}-{}-{}",
+            now_secs(),
+            rand_id() & 0xffff_ffff
+        ));
+        std::fs::write(&tmp, &a.data).ok()?;
+        if std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        Some(a)
+    });
+    drop(guard);
+
+    match asset {
+        Some(asset) => {
+            let ct = extra_type(&format!(".{}", asset.ext)).unwrap_or("application/octet-stream");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: {ct}\r\n\
+                 Content-Length: {}\r\n\
+                 Cache-Control: public, max-age=3600\r\n\
+                 Connection: close\r\n\r\n",
+                asset.data.len()
+            );
+            stream.write_all(head.as_bytes())?;
+            if with_body {
+                stream.write_all(&asset.data)?;
+            }
+            Ok(())
+        }
+        None => write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body),
+    }
 }
 
 fn handle_post(
@@ -693,6 +861,7 @@ fn handle_upload(
     let job_id = job.id.clone();
     {
         let mut jobs = service.jobs.lock().unwrap();
+        prune_jobs(&mut jobs);
         jobs.insert(job_id.clone(), job);
     }
     let service2 = Arc::clone(service);
@@ -731,6 +900,7 @@ fn run_job(service: &Arc<RepoService>, job_id: &str, apk_path: &Path) {
         let mut jobs = service.jobs.lock().unwrap();
         if let Some(j) = jobs.get_mut(job_id) {
             j.lines = lines.lock().unwrap().clone();
+            j.finished_at = Some(SystemTime::now());
             match &result {
                 Ok(r) => {
                     j.verdict = r.verdict.clone();
