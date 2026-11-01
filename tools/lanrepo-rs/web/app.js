@@ -4,6 +4,7 @@ const $ = (sel) => document.querySelector(sel);
 
 let statusCache = null;
 let refreshTimer = null;
+let pkgFilter = '';
 
 /* ---------- 小工具 ---------- */
 
@@ -133,14 +134,13 @@ function monogram(pkg) {
 
 function pkgCard(pkg) {
   const latest = pkg.latest;
-  const icon = pkg.icon
-    ? `<img src="${esc(pkg.icon)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'mono',textContent:'${esc((pkg.name || pkg.id || '?').trim().slice(0, 1).toUpperCase())}',style:'--h1:250;--h2:288'}))">`
-    : monogram(pkg);
+  // 图标三级回退：fdroid 提的 → /icon/ 懒提取（R8 混淆包）→ 首字母徽章
+  const src = pkg.icon || `/icon/${encodeURIComponent(pkg.id)}`;
+  const icon = `<img src="${src}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'mono',textContent:'${esc((pkg.name || pkg.id || '?').trim().slice(0, 1).toUpperCase())}',style:'--h1:250;--h2:288'}))">`;
 
   const tags = [];
   if (latest) {
     tags.push(`<span class="tag accent">${esc(latest.versionName || '—')}</span>`);
-    tags.push(`<span class="tag">versionCode ${latest.versionCode}</span>`);
     tags.push(`<span class="tag">${fmtBytes(latest.size)}</span>`);
     if (latest.nativecode && latest.nativecode.length) {
       tags.push(`<span class="tag">${esc(latest.nativecode.join(' · '))}</span>`);
@@ -154,42 +154,59 @@ function pkgCard(pkg) {
       <div class="hist-list">
         ${history.map((v) => `
           <div class="hist-row">
-            <span>${esc(v.versionName || '—')}</span>
-            <span>vcode ${v.versionCode}</span>
-            <span>${fmtBytes(v.size)}</span>
+            <span class="hist-ver">${esc(v.versionName || '—')}</span>
+            <span class="hist-size">${fmtBytes(v.size)}</span>
             <a href="${esc(v.file)}" download>下载</a>
           </div>`).join('')}
       </div>
     </details>` : '';
 
+  const url = (statusCache.network.lan || [''])[0] || statusCache.network.local;
   const download = latest
-    ? `<a class="btn small" href="${esc(latest.file)}" download>下载 APK</a>`
+    ? `<a class="btn small primary" href="${esc(latest.file)}" download>下载</a>`
     : '';
   const dup = latest
-    ? `<button class="btn small ghost" data-copy="${esc((statusCache.network.lan || [''])[0] || statusCache.network.local)}">复制库地址</button>`
+    ? `<button class="btn small" data-copy="${esc(url)}">复制地址</button>`
     : '';
 
   return `
     <div class="pkg">
-      <div class="pkg-icon">${icon}</div>
-      <div class="pkg-main">
-        <div class="pkg-name">${esc(pkg.name || pkg.id)}</div>
-        <div class="pkg-id">${esc(pkg.id)}</div>
-        <div class="pkg-meta">${tags.join('')}</div>
-        ${histHtml}
+      <div class="pkg-head">
+        <div class="pkg-icon">${icon}</div>
+        <div class="pkg-titles">
+          <div class="pkg-name" title="${esc(pkg.name || pkg.id)}">${esc(pkg.name || pkg.id)}</div>
+          <div class="pkg-id" title="${esc(pkg.id)}">${esc(pkg.id)}</div>
+        </div>
       </div>
-      <div class="pkg-actions">${download}${dup}</div>
+      <div class="pkg-meta">${tags.join('')}</div>
+      <div class="pkg-foot">
+        <span class="pkg-vcode">${latest ? `versionCode ${latest.versionCode}` : '—'}</span>
+        <div class="pkg-actions">${dup}${download}</div>
+      </div>
+      ${histHtml}
     </div>`;
 }
 
 function renderPackages(packages) {
   const grid = $('#pkg-grid');
-  $('#pkg-count').textContent = packages.length ? `${packages.length} 个` : '';
-  if (!packages.length) {
+  const total = packages.length;
+  const filter = (pkgFilter || '').toLowerCase();
+  const shown = filter
+    ? packages.filter((p) => (p.name || '').toLowerCase().includes(filter)
+      || (p.id || '').toLowerCase().includes(filter))
+    : packages;
+  $('#pkg-count').textContent = filter
+    ? `${shown.length} / ${total} 个`
+    : (total ? `${total} 个` : '');
+  if (!total) {
     grid.innerHTML = '<div class="empty">索引里还没有应用。先把构建好的 APK 拖到上面。</div>';
     return;
   }
-  grid.innerHTML = packages.map(pkgCard).join('');
+  if (!shown.length) {
+    grid.innerHTML = `<div class="empty">没有匹配「${esc(pkgFilter)}」的应用。</div>`;
+    return;
+  }
+  grid.innerHTML = shown.map(pkgCard).join('');
 }
 
 /* ---------- 拉状态 ---------- */
@@ -363,8 +380,17 @@ function initSettings() {
   });
 }
 
+function initSearch() {
+  const input = $('#pkg-search');
+  input.addEventListener('input', () => {
+    pkgFilter = input.value.trim();
+    renderPackages((statusCache && statusCache.packages) || []);
+  });
+}
+
 initDrop();
 initCopy();
 initSettings();
+initSearch();
 refresh();
 refreshTimer = setInterval(refresh, 8000);

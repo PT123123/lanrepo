@@ -13,10 +13,11 @@
 use std::path::PathBuf;
 
 /// 内置的前端文件。键是相对路径，值是文件内容。
-const EMBEDDED: &[(&str, &str)] = &[
-    ("index.html", include_str!("../web/index.html")),
-    ("app.js", include_str!("../web/app.js")),
-    ("style.css", include_str!("../web/style.css")),
+const EMBEDDED: &[(&str, &[u8])] = &[
+    ("index.html", include_bytes!("../web/index.html")),
+    ("app.js", include_bytes!("../web/app.js")),
+    ("style.css", include_bytes!("../web/style.css")),
+    ("logo.png", include_bytes!("../web/logo.png")),
 ];
 
 /// 磁盘上找到的前端目录。找不到返回 None。
@@ -66,5 +67,5 @@ pub fn read_asset(relative: &str) -> Option<Vec<u8>> {
     EMBEDDED
         .iter()
         .find(|(name, _)| *name == relative)
-        .map(|(_, body)| body.as_bytes().to_vec())
+        .map(|(_, body)| body.to_vec())
 }

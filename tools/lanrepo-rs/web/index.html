@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ObtainAPK 局域网仓库</title>
-<link rel="icon" href="/icons/icon.png">
+<link rel="icon" type="image/png" href="/static/logo.png">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 
 <header class="topbar">
   <div class="brand">
-    <div class="logo" aria-hidden="true"></div>
+    <img class="logo" src="/static/logo.png" alt="" aria-hidden="true">
     <div class="brand-text">
       <h1>ObtainAPK 局域网仓库</h1>
       <p class="sub" id="repo-path">正在读取仓库状态…</p>
@@ -111,6 +111,7 @@
     <div class="section-head">
       <h2>仓库里的应用</h2>
       <span class="count" id="pkg-count"></span>
+      <input class="search" id="pkg-search" type="search" placeholder="搜应用名或包名…" autocomplete="off">
     </div>
     <div class="grid" id="pkg-grid">
       <div class="empty" id="pkg-empty">正在读取索引…</div>
