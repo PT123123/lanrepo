@@ -29,6 +29,7 @@
 mod apkicon;
 mod autostart;
 mod config;
+mod firewall;
 mod icon;
 mod instance;
 mod mdns;
@@ -181,6 +182,10 @@ fn cmd_tray(repo: Option<&std::path::Path>) -> i32 {
     config::write_repo_root(&root);
     let port = port_from_args();
 
+    // 绑定端口前先把防火墙规则补齐（缺了才提权一次），
+    // 这样服务一监听系统就有规则可查，不会弹「允许访问」。
+    firewall::ensure_rules(port);
+
     let service = Arc::new(RepoService::new(root.clone(), port, "0.0.0.0"));
 
     // 开机自启默认开着：跟设置里的默认值对齐。
@@ -204,6 +209,7 @@ fn cmd_serve(repo: Option<&std::path::Path>) -> i32 {
     let root = config::resolve_repo_root(repo);
     config::write_repo_root(&root);
     let port = port_from_args();
+    firewall::ensure_rules(port);
     let service = Arc::new(RepoService::new(root, port, "0.0.0.0"));
     if let Err(e) = server::serve(service) {
         eprintln!("服务起不来：{e}");
