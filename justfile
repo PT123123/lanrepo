@@ -19,6 +19,10 @@ init:
 add *apks:
 	& "{{justfile_directory()}}/scripts/lan-repo.ps1" -Action add {{apks}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+# 整包下架并重建索引：just lan remove com.example.app
+remove *pkgs:
+	& "{{justfile_directory()}}/scripts/lan-repo.ps1" -Action remove {{pkgs}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
 # 前台起局域网服务（Ctrl+C 停）
 serve port=PORT:
 	& "{{justfile_directory()}}/scripts/serve.ps1" -Action serve -Port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -780,7 +780,62 @@ fn handle_post(
         return handle_upload(stream, request, service, peer, reader);
     }
 
+    if path == "/api/remove" {
+        return handle_remove(stream, request, service, peer);
+    }
+
     write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", true)
+}
+
+/// POST /api/remove?package=<包名> —— 整包下架（所有版本 + 图标 + metadata）并重建索引。
+/// 和上传一样只接受本机请求；局域网端点对仓库永远是只读的。
+fn handle_remove(
+    stream: &mut TcpStream,
+    request: &Request,
+    service: &Arc<RepoService>,
+    peer: &str,
+) -> std::io::Result<()> {
+    if !is_loopback(peer) {
+        return write_json(stream, 403, &json!({ "error": "下架只接受来自本机的请求（局域网只读）" }));
+    }
+
+    let mut raw_pkg = String::new();
+    for pair in request.query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == "package" {
+                raw_pkg = percent_decode(v);
+                break;
+            }
+        }
+    }
+
+    // 包名要当文件名通配符传给下架脚本，不合法的一律拒绝，防路径穿越。
+    let pkg = raw_pkg.trim().to_string();
+    let valid = pkg.len() <= 200
+        && pkg.contains('.')
+        && pkg.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
+        && pkg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '$');
+    if !valid {
+        return write_json(stream, 400, &json!({ "error": format!("包名不合法：{raw_pkg}") }));
+    }
+
+    let job = Job::new(format!("下架 {pkg}"));
+    let job_id = job.id.clone();
+    {
+        let mut jobs = service.jobs.lock().unwrap();
+        prune_jobs(&mut jobs);
+        jobs.insert(job_id.clone(), job);
+    }
+    let service2 = Arc::clone(service);
+    let job_id2 = job_id.clone();
+    let pkg2 = pkg.clone();
+    std::thread::spawn(move || {
+        run_remove_job(&service2, &job_id2, &pkg2);
+    });
+
+    write_json(stream, 202, &json!({ "job": job_id, "package": pkg }))
 }
 
 fn handle_upload(
@@ -932,6 +987,44 @@ fn run_job(service: &Arc<RepoService>, job_id: &str, apk_path: &Path) {
         }
     }
     let _ = job;
+}
+
+fn run_remove_job(service: &Arc<RepoService>, job_id: &str, package_id: &str) {
+    {
+        let mut jobs = service.jobs.lock().unwrap();
+        match jobs.get_mut(job_id) {
+            Some(j) => {
+                j.state = "running".into();
+            }
+            None => return,
+        }
+    }
+
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let lines2 = Arc::clone(&lines);
+    let result = crate::publish::remove_package(&service.root, package_id, move |line| {
+        lines2.lock().unwrap().push(line);
+    });
+
+    let mut jobs = service.jobs.lock().unwrap();
+    if let Some(j) = jobs.get_mut(job_id) {
+        j.lines = lines.lock().unwrap().clone();
+        j.finished_at = Some(SystemTime::now());
+        match &result {
+            Ok(r) => {
+                j.verdict = if r.ok { "已下架".into() } else { String::new() };
+                j.exit_code = r.exit_code;
+                j.state = if r.ok { "done".into() } else { "error".into() };
+                if !r.ok {
+                    j.error = "下架命令返回非零退出码".into();
+                }
+            }
+            Err(e) => {
+                j.state = "error".into();
+                j.error = e.clone();
+            }
+        }
+    }
 }
 
 fn now_secs() -> u64 {

@@ -117,6 +117,12 @@ main {
   font-weight: 600;
 }
 .btn.primary:hover { filter: brightness(1.1); background: linear-gradient(160deg, #6366f1, #7c5cff); }
+.btn.danger {
+  color: #f87171;
+  border-color: #4b2733;
+}
+.btn.danger:hover { background: #2d1a22; border-color: #7f3b47; }
+.btn.danger:disabled { opacity: .5; cursor: wait; }
 
 /* ---- 卡片 ---- */
 

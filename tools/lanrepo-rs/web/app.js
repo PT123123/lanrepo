@@ -168,6 +168,7 @@ function pkgCard(pkg) {
   const dup = latest
     ? `<button class="btn small" data-copy="${esc(url)}">复制地址</button>`
     : '';
+  const remove = `<button class="btn small danger" data-remove="${esc(pkg.id)}" title="把该包的所有版本从仓库移除">下架</button>`;
 
   return `
     <div class="pkg">
@@ -181,7 +182,7 @@ function pkgCard(pkg) {
       <div class="pkg-meta">${tags.join('')}</div>
       <div class="pkg-foot">
         <span class="pkg-vcode">${latest ? `versionCode ${latest.versionCode}` : '—'}</span>
-        <div class="pkg-actions">${dup}${download}</div>
+        <div class="pkg-actions">${remove}${dup}${download}</div>
       </div>
       ${histHtml}
     </div>`;
@@ -268,8 +269,7 @@ function pollJob(jobId) {
   }, 600);
 }
 
-function upload(file) {
-  showJob(file.name);
+function upload(file) {  showJob(file.name);
   const xhr = new XMLHttpRequest();
   xhr.open('POST', `/api/upload?filename=${encodeURIComponent(file.name)}`);
   xhr.upload.onprogress = (e) => {
@@ -299,6 +299,64 @@ function upload(file) {
     $('#job-log').textContent = '上传中断了';
   };
   xhr.send(file);
+}
+
+/* ---------- 下架 ---------- */
+
+function pollRemoveJob(jobId, pkgId) {
+  const timer = setInterval(async () => {
+    let job;
+    try {
+      job = await (await fetch(`/api/job/${jobId}`, { cache: 'no-store' })).json();
+    } catch (_) {
+      return;
+    }
+    $('#job-verdict').textContent = job.state === 'running' ? '下架中…' : '';
+    $('#job-log').textContent = (job.lines || []).join('\n');
+    $('#job-log').scrollTop = $('#job-log').scrollHeight;
+    if (job.state === 'done' || job.state === 'error') {
+      clearInterval(timer);
+      $('#job-bar-fill').style.width = '100%';
+      if (job.state === 'error') {
+        $('#job-verdict').textContent = '错误';
+        $('#job-verdict').dataset.v = '错误';
+        toast(`下架失败：${job.error || '命令返回非零退出码'}`, 5000);
+      } else {
+        $('#job-verdict').textContent = '已下架';
+        $('#job-verdict').dataset.v = '已下架';
+        toast(`已下架 ${pkgId}，手机下拉刷新后即消失`, 3600);
+      }
+      refresh();
+    }
+  }, 600);
+}
+
+async function removePackage(pkgId, btn) {
+  if (!confirm(`把 ${pkgId} 的所有版本从仓库下架？\n\n下架会删除仓库里的 APK、图标和 metadata 并重建索引，手机刷新后即从列表消失。已装到手机上的应用不受影响。`)) {
+    return;
+  }
+  showJob(`下架 ${pkgId}`);
+  btn.disabled = true;
+  const restore = () => { btn.disabled = false; };
+  try {
+    const resp = await fetch(`/api/remove?package=${encodeURIComponent(pkgId)}`, { method: 'POST' });
+    if (resp.status !== 202) {
+      let message = `HTTP ${resp.status}`;
+      try { message = JSON.parse(await resp.text()).error || message; } catch (_) { /* 保持默认文案 */ }
+      $('#job-verdict').textContent = '错误';
+      $('#job-verdict').dataset.v = '错误';
+      $('#job-log').textContent = message;
+      toast(`下架失败：${message}`, 5000);
+      restore();
+      return;
+    }
+    const payload = await resp.json();
+    pollRemoveJob(payload.job, pkgId);
+    // 卡片 8 秒后会随 refresh() 重渲染，不用手动恢复按钮
+  } catch (err) {
+    toast(`下架请求发不出去（${err.message}）`, 5000);
+    restore();
+  }
 }
 
 /* ---------- 事件 ---------- */
@@ -352,6 +410,11 @@ function initCopy() {
     if (dup) {
       const ok = await copyText(dup.dataset.copy);
       toast(ok ? `已复制 ${dup.dataset.copy}` : '复制失败', 1800);
+      return;
+    }
+    const rm = e.target.closest('[data-remove]');
+    if (rm) {
+      removePackage(rm.dataset.remove, rm);
     }
   });
 }

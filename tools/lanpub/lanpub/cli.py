@@ -181,6 +181,11 @@ def cmd_add(args) -> int:
     return run_ps1(root, "lan-repo.ps1", "add", [str(p) for p in apks])
 
 
+def cmd_remove(args) -> int:
+    root = resolve_repo_root(args.repo)
+    return run_ps1(root, "lan-repo.ps1", "remove", list(args.packages))
+
+
 def cmd_passthrough(args, script_name: str, action: str) -> int:
     root = resolve_repo_root(args.repo)
     return run_ps1(root, script_name, action, [])
@@ -241,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_help = sub.add_parser("help", help="查看快速上手或某个命令的详细用法")
-    p_help.add_argument("topic", nargs="?", choices=["add", "init", "status", "serve", "config"],
+    p_help.add_argument("topic", nargs="?", choices=["add", "remove", "init", "status", "serve", "config"],
                         help="例如：lanpub help add；不带命令则显示总帮助")
 
     p_add = sub.add_parser(
@@ -272,6 +277,22 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument("apks", nargs="+", metavar="APK", help="一个或多个本轮构建产物的路径")
     p_add.add_argument("--force", action="store_true", help="预检不过也强行入仓")
     p_add.set_defaults(func=cmd_add)
+
+    p_remove = sub.add_parser(
+        "remove", help="整包下架并重建索引：lanpub remove <包名...>",
+        description="把一个包的所有版本（APK、图标、metadata）从仓库移除并重建索引，手机刷新后即不再显示。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='''示例：
+  lanpub remove com.example.oldapp
+  lanpub remove com.a.b com.c.d               一次下架多个包
+  lanpub --repo "C:/work/lanrepo" remove com.a.b
+
+说明：
+  包名必须完整（如 com.example.app），不合法的包名会直接拒绝。
+  手机端 Obtainium 下拉刷新后该应用即从列表消失；已装到手机上的不受影响。''',
+    )
+    p_remove.add_argument("packages", nargs="+", metavar="PACKAGE", help="要下架的完整包名")
+    p_remove.set_defaults(func=cmd_remove)
 
     sub.add_parser("init", help="一次性建密钥和 config.yml",
                    description="先用 lanpub config <lanrepo目录> 指定仓库，再执行 lanpub init 安装 fdroidserver、建立仓库密钥并写入 config.yml。").set_defaults(

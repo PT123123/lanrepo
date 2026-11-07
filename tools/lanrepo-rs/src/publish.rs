@@ -89,50 +89,19 @@ pub fn parse_verdict(lines: &[String]) -> String {
     String::new()
 }
 
-/// 把一个 APK 投进仓库，边跑边把输出喂给 on_line。
-pub fn publish_apk<F>(root: &Path, apk: &Path, mut on_line: F) -> Result<PublishResult, String>
+/// 起一个子进程跑仓库命令，边跑边把输出喂给 on_line。
+/// 上架（publish_apk）和下架（remove_package）共用这条执行通道。
+fn run_command<F>(program: &Path, args: &[String], mut on_line: F) -> Result<PublishResult, String>
 where
     F: FnMut(String),
 {
-    ensure_android_home();
-
-    let (program, args): (PathBuf, Vec<String>) = match find_lanpub() {
-        Some(lanpub) => (
-            lanpub,
-            vec!["add".to_string(), apk.to_string_lossy().to_string()],
-        ),
-        None => {
-            let script = root.join("scripts").join("lan-repo.ps1");
-            if !script.is_file() {
-                return Err(format!(
-                    "找不到 {}，也没有 lanpub 可用",
-                    script.to_string_lossy()
-                ));
-            }
-            (
-                PathBuf::from("powershell.exe"),
-                vec![
-                    "-NoLogo".into(),
-                    "-NoProfile".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
-                    "-File".into(),
-                    script.to_string_lossy().to_string(),
-                    "-Action".into(),
-                    "add".into(),
-                    apk.to_string_lossy().to_string(),
-                ],
-            )
-        }
-    };
-
     // CREATE_NO_WINDOW (0x08000000)：别给后台弹一个控制台窗口出来。
     // CREATE_NEW_PROCESS_GROUP (0x00000200)：让子进程自成组。
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
-    let mut cmd = Command::new(&program);
-    cmd.args(&args)
+    let mut cmd = Command::new(program);
+    cmd.args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
@@ -191,4 +160,84 @@ where
             args.join(" ")
         ),
     })
+}
+
+/// 把一个 APK 投进仓库，边跑边把输出喂给 on_line。
+pub fn publish_apk<F>(root: &Path, apk: &Path, on_line: F) -> Result<PublishResult, String>
+where
+    F: FnMut(String),
+{
+    ensure_android_home();
+
+    let (program, args): (PathBuf, Vec<String>) = match find_lanpub() {
+        Some(lanpub) => (
+            lanpub,
+            vec!["add".to_string(), apk.to_string_lossy().to_string()],
+        ),
+        None => {
+            let script = root.join("scripts").join("lan-repo.ps1");
+            if !script.is_file() {
+                return Err(format!(
+                    "找不到 {}，也没有 lanpub 可用",
+                    script.to_string_lossy()
+                ));
+            }
+            (
+                PathBuf::from("powershell.exe"),
+                vec![
+                    "-NoLogo".into(),
+                    "-NoProfile".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-File".into(),
+                    script.to_string_lossy().to_string(),
+                    "-Action".into(),
+                    "add".into(),
+                    apk.to_string_lossy().to_string(),
+                ],
+            )
+        }
+    };
+
+    run_command(&program, &args, on_line)
+}
+
+/// 把一个包（所有版本）从仓库下架，边跑边把输出喂给 on_line。
+pub fn remove_package<F>(root: &Path, package_id: &str, on_line: F) -> Result<PublishResult, String>
+where
+    F: FnMut(String),
+{
+    ensure_android_home();
+
+    let (program, args): (PathBuf, Vec<String>) = match find_lanpub() {
+        Some(lanpub) => (
+            lanpub,
+            vec!["remove".to_string(), package_id.to_string()],
+        ),
+        None => {
+            let script = root.join("scripts").join("lan-repo.ps1");
+            if !script.is_file() {
+                return Err(format!(
+                    "找不到 {}，也没有 lanpub 可用",
+                    script.to_string_lossy()
+                ));
+            }
+            (
+                PathBuf::from("powershell.exe"),
+                vec![
+                    "-NoLogo".into(),
+                    "-NoProfile".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-File".into(),
+                    script.to_string_lossy().to_string(),
+                    "-Action".into(),
+                    "remove".into(),
+                    package_id.to_string(),
+                ],
+            )
+        }
+    };
+
+    run_command(&program, &args, on_line)
 }

@@ -2,6 +2,7 @@
 # 用法：
 #   just lan init              一次性建仓库密钥 + config.yml + apksigner 垫片
 #   just lan add <apk 路径...>  收包并重扫索引
+#   just lan remove <包名...>   整包下架（所有版本 + 图标 + metadata）并重扫索引
 #   just lan status            看索引内容 / 服务条件
 # 三个 Windows 专属的坑（详见 README.md）都在这里处理：
 #   1. fdroidserver 只认无扩展名的 apksigner，Windows 上叫 apksigner.bat -> 用 tools/apksigner-shim 生成的 exe
@@ -12,7 +13,7 @@
 param(
     [Parameter(Position = 0)]
     [string]$Action = 'status',
-    [Parameter(ValueFromRemainingArguments = $true)]
+    [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
     [string[]]$Paths = @()
 )
 
@@ -247,6 +248,61 @@ function Do-Add {
     }
 }
 
+function Do-Remove {
+    if (-not (Test-Path $ConfigFile)) { throw '先跑 just lan init' }
+    if ($Paths.Count -eq 0) { throw '用法：just lan remove <包名> [<包名> ...]' }
+    $fdroid = Require-Tool 'fdroid' '先跑 just lan init 让它装上。'
+
+    $removed = @()
+    foreach ($pkg in $Paths) {
+        # 包名要当文件名通配符用，不合法的一律拒绝，防路径穿越
+        if ($pkg -notmatch '^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$') {
+            throw "不像 Java 包名，拒绝处理：$pkg"
+        }
+        $targets = @()
+        $targets += @(Get-ChildItem $RepoDir -Filter "$pkg`_*.apk" -File -ErrorAction SilentlyContinue)
+        $iconsDir = Join-Path $RepoDir 'icons'
+        if (Test-Path $iconsDir) {
+            # 图标名形如 <包名>.<versionCode>.png 或 <包名>.png；按正则精确匹配，
+            # 不用通配符，避免误伤同前缀的其它包（如 com.a.b 与 com.a.b.c）
+            $targets += @(Get-ChildItem $iconsDir -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match "^$([regex]::Escape($pkg))(\.\d+)?\.(png|jpg)$" })
+        }
+        $archiveDir = Join-Path $Root 'archive'
+        if (Test-Path $archiveDir) {
+            $targets += @(Get-ChildItem $archiveDir -Filter "$pkg`_*.apk" -File -ErrorAction SilentlyContinue)
+        }
+        $yml = Join-Path $Root "metadata/$pkg.yml"
+        if (Test-Path $yml) { $targets += @(Get-Item $yml) }
+
+        if ($targets.Count -eq 0) {
+            Write-Host "==> 跳过 $pkg：仓库里没有它的任何文件" -ForegroundColor Yellow
+            continue
+        }
+        foreach ($t in $targets) {
+            Remove-Item -Force -LiteralPath $t.FullName
+            Write-Host ("  删 " + $t.FullName.Substring($Root.Length + 1))
+        }
+        $removed += $pkg
+    }
+
+    if ($removed.Count -eq 0) {
+        Write-Host '==> 没删任何东西，索引保持不变' -ForegroundColor Green
+        Show-Index
+        return
+    }
+    Write-Host "==> 已移除：$($removed -join ', ')，重建索引" -ForegroundColor Cyan
+    Enter-EnglishJava
+    try {
+        $r = Invoke-Native $fdroid @('update', '--rename-apks', '--nosign', '--pretty') $Root
+        $r.Lines | Select-Object -Last 12
+        if ($r.ExitCode -ne 0) { throw "fdroid update 返回 $($r.ExitCode)" }
+    } finally { Leave-EnglishJava }
+    Write-Host '==> 索引内容' -ForegroundColor Cyan
+    Show-Index
+    Test-IndexFiles
+}
+
 function Do-Status {
     Write-Host "仓库目录 : $RepoDir"
     Write-Host "config   : $(if (Test-Path $ConfigFile) { '已生成' } else { '缺失，跑 just lan init' })"
@@ -268,6 +324,7 @@ function Do-Status {
 switch ($Action.ToLower()) {
     'init'   { Do-Init }
     'add'    { Do-Add }
+    'remove' { Do-Remove }
     'status' { Do-Status }
-    default  { throw "未知动作：$Action（可用 init / add / status）" }
+    default  { throw "未知动作：$Action（可用 init / add / remove / status）" }
 }
