@@ -32,16 +32,41 @@ pub struct Settings {
     /// 开机自启的意图。默认开。
     #[serde(default = "default_true")]
     pub autostart: bool,
+    /// 电脑端列表排序方式：custom / name / recent。
+    #[serde(default = "default_desk_sort")]
+    pub desk_sort: String,
+    /// 隐藏未部署（仅源码/未找到）的电脑端应用。
+    #[serde(default)]
+    pub hide_uninstalled: bool,
+    /// 自定义排序下各系列（family）的先后顺序。
+    #[serde(default)]
+    pub desk_order: Vec<String>,
 }
 
 fn default_true() -> bool {
     true
 }
 
+fn default_desk_sort() -> String {
+    "custom".to_string()
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        Self { autostart: true }
+        Self {
+            autostart: true,
+            desk_sort: default_desk_sort(),
+            hide_uninstalled: false,
+            desk_order: Vec::new(),
+        }
     }
+}
+
+/// 只改开机自启，保留界面排序等其他设置。
+pub fn write_autostart(on: bool) {
+    let mut settings = read_settings();
+    settings.autostart = on;
+    let _ = write_settings(&settings);
 }
 
 /// 配置文件里的完整内容。`repo_root` 是历史字段，保留兼容。

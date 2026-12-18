@@ -34,7 +34,66 @@ enum Cmd {
     Autostart(bool),
     OpenDeskDetail(String),
     OpenPkgDetail(String),
+    OpenSettings,
+    OpenSort,
+    OpenVariants(String),
     CloseDetail,
+    SetSortMode(String),
+    SetHideUninstalled(bool),
+    MoveDesk(String, i32),
+    ResetDeskOrder,
+}
+
+/// 电脑端列表排序方式。
+#[derive(Clone, Copy, PartialEq)]
+enum DeskSort {
+    Custom,
+    Name,
+    Recent,
+}
+
+impl DeskSort {
+    fn as_str(self) -> &'static str {
+        match self {
+            DeskSort::Custom => "custom",
+            DeskSort::Name => "name",
+            DeskSort::Recent => "recent",
+        }
+    }
+
+    fn parse(text: &str) -> Self {
+        match text {
+            "name" => DeskSort::Name,
+            "recent" => DeskSort::Recent,
+            _ => DeskSort::Custom,
+        }
+    }
+}
+
+/// 电脑端列表的显示偏好（排序方式 / 隐藏未安装 / 自定义顺序）。
+#[derive(Clone)]
+struct Prefs {
+    sort: DeskSort,
+    hide_uninstalled: bool,
+    order: Vec<String>,
+}
+
+impl Prefs {
+    fn from_settings(settings: &crate::config::Settings) -> Self {
+        Self {
+            sort: DeskSort::parse(&settings.desk_sort),
+            hide_uninstalled: settings.hide_uninstalled,
+            order: settings.desk_order.clone(),
+        }
+    }
+}
+
+fn save_prefs(prefs: &Prefs) {
+    let mut settings = crate::config::read_settings();
+    settings.desk_sort = prefs.sort.as_str().to_string();
+    settings.hide_uninstalled = prefs.hide_uninstalled;
+    settings.desk_order = prefs.order.clone();
+    let _ = crate::config::write_settings(&settings);
 }
 
 // ---------------------------------------------------------------------------
@@ -44,7 +103,7 @@ enum Cmd {
 // 界面打开时先同步读它把列表秒画出来，图标和实时运行状态再由后台线程慢慢补。
 // ---------------------------------------------------------------------------
 
-const CACHE_SCHEMA: u32 = 1;
+const CACHE_SCHEMA: u32 = 2;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct CachePkg {
@@ -73,6 +132,12 @@ struct CacheApp {
     install_dir: String,
     main_exe: String,
     can_start: bool,
+    #[serde(default)]
+    family: String,
+    #[serde(default)]
+    updated: i64,
+    #[serde(default)]
+    updated_label: String,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -135,6 +200,9 @@ impl CacheApp {
             install_dir: a.install_dir.clone(),
             main_exe: a.main_exe.clone(),
             can_start: a.can_start,
+            family: a.family.clone(),
+            updated: a.updated,
+            updated_label: a.updated_label.clone(),
         }
     }
 
@@ -153,6 +221,14 @@ impl CacheApp {
             install_dir: self.install_dir.clone(),
             main_exe: self.main_exe.clone(),
             can_start: self.can_start,
+            family: if self.family.is_empty() {
+                family_key(&self.id)
+            } else {
+                self.family.clone()
+            },
+            other_versions: 0,
+            updated: self.updated,
+            updated_label: self.updated_label.clone(),
             icon_path: self.main_exe.clone(),
             icon,
         }
@@ -271,6 +347,7 @@ pub fn run(root: PathBuf, port: u16) -> i32 {
 
     // 秒开：先用上一次的列表文字缓存画出第一帧（不含图标和最新进程状态），
     // 图标、实时运行状态交给后台线程随后补上。
+    let prefs = Prefs::from_settings(&crate::config::read_settings());
     let cache = load_cache(&root);
     if let Some(cache) = &cache {
         let no_icons: HashMap<String, Option<IconEntry>> = HashMap::new();
@@ -281,6 +358,7 @@ pub fn run(root: PathBuf, port: u16) -> i32 {
             &no_icons,
             String::new(),
             cache.autostart_on,
+            &prefs,
             None,
         );
         apply(&ui, snap);
@@ -350,11 +428,53 @@ pub fn run(root: PathBuf, port: u16) -> i32 {
             let _ = tx.send(Cmd::CloseDetail);
         });
     }
+    {
+        let tx = tx.clone();
+        ui.on_open_settings(move || {
+            let _ = tx.send(Cmd::OpenSettings);
+        });
+    }
+    {
+        let tx = tx.clone();
+        ui.on_open_sort(move || {
+            let _ = tx.send(Cmd::OpenSort);
+        });
+    }
+    {
+        let tx = tx.clone();
+        ui.on_open_variants(move |key| {
+            let _ = tx.send(Cmd::OpenVariants(key.to_string()));
+        });
+    }
+    {
+        let tx = tx.clone();
+        ui.on_set_sort_mode(move |mode| {
+            let _ = tx.send(Cmd::SetSortMode(mode.to_string()));
+        });
+    }
+    {
+        let tx = tx.clone();
+        ui.on_set_hide_uninstalled(move |hide| {
+            let _ = tx.send(Cmd::SetHideUninstalled(hide));
+        });
+    }
+    {
+        let tx = tx.clone();
+        ui.on_move_desk(move |key, delta| {
+            let _ = tx.send(Cmd::MoveDesk(key.to_string(), delta));
+        });
+    }
+    {
+        let tx = tx.clone();
+        ui.on_reset_desk_order(move || {
+            let _ = tx.send(Cmd::ResetDeskOrder);
+        });
+    }
 
     let weak = ui.as_weak();
     if let Err(error) = std::thread::Builder::new()
         .name("lanrepo-ui-data".into())
-        .spawn(move || worker(weak, root, port, rx, cache))
+        .spawn(move || worker(weak, root, port, rx, cache, prefs))
     {
         eprintln!("起不了数据线程：{error}");
         return 1;
@@ -470,8 +590,24 @@ struct DeskItem {
     install_dir: String,
     main_exe: String,
     can_start: bool,
+    /// 同系列分组键（例如 anki-qt / anki-gpui 都属于 anki）。
+    family: String,
+    /// 同系列里除自己以外的其他版本数量，> 0 时卡片显示「查看其他版本」。
+    other_versions: i32,
+    /// 最近更新时间（Unix 秒）与显示文案。
+    updated: i64,
+    updated_label: String,
     icon_path: String,
     icon: Option<IconEntry>,
+}
+
+/// 排序管理页的一行（同一系列合并成一行）。
+struct SortEntry {
+    key: String,
+    name: String,
+    hint: String,
+    can_up: bool,
+    can_down: bool,
 }
 
 /// 一次完整的界面数据。
@@ -487,6 +623,11 @@ struct Snapshot {
     notice: String,
     packages: Vec<PkgItem>,
     apps: Vec<DeskItem>,
+    sort_mode: String,
+    hide_uninstalled: bool,
+    sort_rows: Vec<SortEntry>,
+    family_title: String,
+    family_rows: Vec<DeskItem>,
     detail_kind: i32,
     detail_desk: DeskItem,
     detail_pkg: PkgItem,
@@ -504,6 +645,7 @@ fn worker(
     port: u16,
     rx: Receiver<Cmd>,
     initial_cache: Option<UiCache>,
+    mut prefs: Prefs,
 ) {
     let mut index = IndexCache {
         stamp: None,
@@ -514,8 +656,12 @@ fn worker(
     let mut notice = String::new();
     // 开机自启状态走任务计划 COM 查询，不便宜，只在启动和切换后更新。
     let mut autostart_on = crate::autostart::autostart_enabled();
-    // 详情页选中的项目：(1 = 电脑端, 2 = 手机端, id)
+    // 当前页面：(1 = 电脑端详情, 2 = 手机端详情, 3 = 设置, 4 = 排序管理, 5 = 同系列其他版本)
     let mut detail: Option<(i32, String)> = None;
+    // 从同系列页进详情时记住来源，返回时回到同系列页。
+    let mut return_detail: Option<(i32, String)> = None;
+    // 最近一次快照里电脑端系列的自定义顺序，供排序页上下移动使用。
+    let mut last_order: Vec<String> = prefs.order.clone();
     // 图标缓存：路径 → 图（失败也记住，别每轮重抠）
     let mut icons: HashMap<String, Option<IconEntry>> = HashMap::new();
     let mut next_icon_id: u64 = 1;
@@ -530,6 +676,7 @@ fn worker(
             &icons,
             notice.clone(),
             autostart_on,
+            &prefs,
             None,
         );
         let pending = pending_icons(&snap, &icons);
@@ -542,6 +689,7 @@ fn worker(
                 &icons,
                 notice.clone(),
                 autostart_on,
+                &prefs,
                 None,
             );
             if ui
@@ -574,18 +722,81 @@ fn worker(
                 Cmd::Refresh => wanted = true,
                 Cmd::SelectTab(_tab) => {
                     detail = None;
+                    return_detail = None;
                     wanted = true;
                 }
                 Cmd::OpenDeskDetail(id) => {
+                    if detail.as_ref().map(|(kind, _)| *kind) == Some(5) {
+                        return_detail = detail.clone();
+                    } else {
+                        return_detail = None;
+                    }
                     detail = Some((1, id));
                     wanted = true;
                 }
                 Cmd::OpenPkgDetail(id) => {
                     detail = Some((2, id));
+                    return_detail = None;
+                    wanted = true;
+                }
+                Cmd::OpenSettings => {
+                    detail = Some((3, String::new()));
+                    return_detail = None;
+                    wanted = true;
+                }
+                Cmd::OpenSort => {
+                    detail = Some((4, String::new()));
+                    return_detail = None;
+                    wanted = true;
+                }
+                Cmd::OpenVariants(key) => {
+                    detail = Some((5, key));
+                    return_detail = None;
                     wanted = true;
                 }
                 Cmd::CloseDetail => {
-                    detail = None;
+                    match detail.as_ref().map(|(kind, _)| *kind) {
+                        Some(1) if return_detail.is_some() => {
+                            detail = return_detail.take();
+                        }
+                        Some(4) => {
+                            detail = Some((3, String::new()));
+                            return_detail = None;
+                        }
+                        _ => {
+                            detail = None;
+                            return_detail = None;
+                        }
+                    }
+                    wanted = true;
+                }
+                Cmd::SetSortMode(mode) => {
+                    prefs.sort = DeskSort::parse(&mode);
+                    save_prefs(&prefs);
+                    wanted = true;
+                }
+                Cmd::SetHideUninstalled(hide) => {
+                    prefs.hide_uninstalled = hide;
+                    save_prefs(&prefs);
+                    wanted = true;
+                }
+                Cmd::MoveDesk(key, delta) => {
+                    if let Some(pos) = last_order.iter().position(|k| k == &key) {
+                        let max = last_order.len().saturating_sub(1) as i32;
+                        let target = (pos as i32 + delta).clamp(0, max) as usize;
+                        if target != pos {
+                            let moved = last_order.remove(pos);
+                            last_order.insert(target, moved);
+                            prefs.order = last_order.clone();
+                            save_prefs(&prefs);
+                            wanted = true;
+                        }
+                    }
+                }
+                Cmd::ResetDeskOrder => {
+                    prefs.order.clear();
+                    last_order.clear();
+                    save_prefs(&prefs);
                     wanted = true;
                 }
                 Cmd::Search { tab, query } => {
@@ -620,8 +831,7 @@ fn worker(
                 }
                 Cmd::Autostart(on) => {
                     let ok = crate::autostart::set_autostart(on);
-                    let _ =
-                        crate::config::write_settings(&crate::config::Settings { autostart: on });
+                    crate::config::write_autostart(on);
                     autostart_on = ok && on;
                     notice = if ok {
                         format!("开机自启已{}", if on { "打开" } else { "关闭" })
@@ -646,7 +856,13 @@ fn worker(
             notice.clone(),
             detail.as_ref(),
             &icons,
+            &prefs,
         );
+        last_order = snapshot.sort_rows.iter().map(|r| r.key.clone()).collect();
+        if prefs.order.is_empty() && !last_order.is_empty() {
+            // 首次采集后把当前实际顺序记下来，排序页移动时才有完整基准。
+            prefs.order = last_order.clone();
+        }
         let pending = pending_icons(&snapshot, &icons);
         let alive = ui.upgrade_in_event_loop(move |ui| apply(&ui, snapshot));
         if alive.is_err() {
@@ -668,7 +884,12 @@ fn worker(
             notice.clone(),
             detail.as_ref(),
             &icons,
+            &prefs,
         );
+        last_order = snapshot.sort_rows.iter().map(|r| r.key.clone()).collect();
+        if prefs.order.is_empty() && !last_order.is_empty() {
+            prefs.order = last_order.clone();
+        }
         let alive = ui.upgrade_in_event_loop(move |ui| apply(&ui, snapshot));
         if alive.is_err() {
             break;
@@ -707,6 +928,9 @@ fn pending_icons(snap: &Snapshot, icons: &HashMap<String, Option<IconEntry>>) ->
         push(&p.icon_path);
     }
     for a in &snap.apps {
+        push(&a.icon_path);
+    }
+    for a in &snap.family_rows {
         push(&a.icon_path);
     }
     out
@@ -774,6 +998,9 @@ fn to_desk_data(a: DeskItem) -> DeskData {
         install_dir: a.install_dir.into(),
         main_exe: a.main_exe.into(),
         can_start: a.can_start,
+        family: a.family.into(),
+        other_versions: a.other_versions,
+        updated: a.updated_label.into(),
         has_icon,
         icon,
     }
@@ -817,6 +1044,35 @@ fn apply(ui: &AppWindow, snap: Snapshot) {
     }
     ui.set_desk_rows(ModelRc::new(VecModel::from(desk_rows)));
 
+    ui.set_sort_mode(snap.sort_mode.into());
+    ui.set_hide_uninstalled(snap.hide_uninstalled);
+    let sort_items: Vec<SortItem> = snap
+        .sort_rows
+        .into_iter()
+        .map(|s| SortItem {
+            key: s.key.into(),
+            name: s.name.into(),
+            hint: s.hint.into(),
+            can_up: s.can_up,
+            can_down: s.can_down,
+        })
+        .collect();
+    ui.set_sort_rows(ModelRc::new(VecModel::from(sort_items)));
+
+    ui.set_family_title(snap.family_title.into());
+    let family: Vec<DeskData> = snap.family_rows.into_iter().map(to_desk_data).collect();
+    let mut family_rows = Vec::with_capacity(family.len().div_ceil(2));
+    let mut iter = family.into_iter();
+    while let Some(left) = iter.next() {
+        let right = iter.next();
+        family_rows.push(DeskRow {
+            left,
+            right: right.clone().unwrap_or_else(empty_desk_data),
+            has_right: right.is_some(),
+        });
+    }
+    ui.set_family_rows(ModelRc::new(VecModel::from(family_rows)));
+
     ui.set_detail_kind(snap.detail_kind);
     ui.set_detail_desk(to_desk_data(snap.detail_desk));
     ui.set_detail_pkg(to_pkg_data(snap.detail_pkg));
@@ -854,6 +1110,9 @@ fn empty_desk_data() -> DeskData {
         install_dir: "".into(),
         main_exe: "".into(),
         can_start: false,
+        family: "".into(),
+        other_versions: 0,
+        updated: "".into(),
         has_icon: false,
         icon: Image::default(),
     }
@@ -874,12 +1133,13 @@ fn collect(
     notice: String,
     detail: Option<&(i32, String)>,
     icons: &HashMap<String, Option<IconEntry>>,
+    prefs: &Prefs,
 ) -> Snapshot {
     let packages = load_index(root, index);
     let all_pkgs: Vec<PkgItem> = packages.iter().map(|p| pkg_item(root, p, icons)).collect();
 
     let desk = crate::desktop::catalog_json(root);
-    let (all_apps, desk_error, _running_count, desk_total) = desk_rows(&desk, icons);
+    let (all_apps, desk_error, _running_count, _desk_total) = desk_rows(&desk, icons);
 
     // 最新列表文字写回缓存，下次窗口打开直接秒出。
     if desk_error.is_none() {
@@ -893,16 +1153,17 @@ fn collect(
         &all_apps,
         packages.len(),
         desk_error,
-        desk_total,
         autostart_on,
         pkg_query,
         desk_query,
         notice,
         detail,
+        prefs,
     )
 }
 
 /// 用缓存拼一份快照（可选带上图标），不碰 index / 进程扫描，秒回。
+#[allow(clippy::too_many_arguments)]
 fn snapshot_from_cache(
     root: &Path,
     port: u16,
@@ -910,12 +1171,12 @@ fn snapshot_from_cache(
     icons: &HashMap<String, Option<IconEntry>>,
     notice: String,
     autostart_on: bool,
+    prefs: &Prefs,
     detail: Option<&(i32, String)>,
 ) -> Snapshot {
     let all_pkgs: Vec<PkgItem> = cache.packages.iter().map(|p| p.to_item(icons)).collect();
     let all_apps: Vec<DeskItem> = cache.apps.iter().map(|a| a.to_item(icons)).collect();
     let pkg_total = all_pkgs.len();
-    let desk_total = all_apps.len();
     finish_snapshot(
         root,
         port,
@@ -923,16 +1184,107 @@ fn snapshot_from_cache(
         &all_apps,
         pkg_total,
         None,
-        desk_total,
         autostart_on,
         "",
         "",
         notice,
         detail,
+        prefs,
     )
 }
 
-/// 统一做搜索过滤、计数、详情查找，拼成最终快照。
+/// 同系列分组键：`anki-qt` / `anki-gpui` → `anki`，`tmop-slint` → `tmop`。
+fn family_key(id: &str) -> String {
+    id.split('-').next().unwrap_or(id).to_ascii_lowercase()
+}
+
+/// 同系列所有版本名字的最长公共前缀（按词边界截断），如 Anki Qt / Anki GPUI → Anki。
+fn family_title(apps: &[DeskItem]) -> String {
+    let Some(first) = apps.first() else {
+        return String::new();
+    };
+    if apps.len() <= 1 {
+        return first.name.clone();
+    }
+    let mut prefix: Vec<char> = first.name.chars().collect();
+    for app in &apps[1..] {
+        let chars: Vec<char> = app.name.chars().collect();
+        let n = prefix
+            .iter()
+            .zip(chars.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        prefix.truncate(n);
+        if prefix.is_empty() {
+            return first.name.clone();
+        }
+    }
+    let text: String = prefix.into_iter().collect();
+    let trimmed =
+        text.trim_end_matches(|c: char| c.is_whitespace() || c == '-' || c == '_' || c == '·');
+    if trimmed.is_empty() {
+        first.name.clone()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// 同系列里优先显示哪个版本：运行中 > 已部署 > 第一个。
+fn pick_primary(apps: &[DeskItem]) -> usize {
+    apps.iter()
+        .position(|a| a.running && a.kind == 0)
+        .or_else(|| apps.iter().position(|a| a.kind == 0))
+        .unwrap_or(0)
+}
+
+/// 按 family 归并，保持首次出现顺序。
+fn group_families(apps: &[DeskItem]) -> Vec<(String, String, Vec<DeskItem>)> {
+    let mut groups: Vec<(String, Vec<DeskItem>)> = Vec::new();
+    for app in apps {
+        let key = if app.family.is_empty() {
+            family_key(&app.id)
+        } else {
+            app.family.clone()
+        };
+        if let Some((_, list)) = groups.iter_mut().find(|(k, _)| *k == key) {
+            list.push(app.clone());
+        } else {
+            groups.push((key, vec![app.clone()]));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, list)| {
+            let title = family_title(&list);
+            (key, title, list)
+        })
+        .collect()
+}
+
+/// 已保存顺序里认识的排前面，其余新应用按目录顺序接在后面。
+fn effective_order(keys: &[String], saved: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(keys.len());
+    for key in saved {
+        if keys.contains(key) && !out.contains(key) {
+            out.push(key.clone());
+        }
+    }
+    for key in keys {
+        if !out.contains(key) {
+            out.push(key.clone());
+        }
+    }
+    out
+}
+
+fn matches_query(app: &DeskItem, filter: &str) -> bool {
+    filter.is_empty()
+        || app.name.to_lowercase().contains(filter)
+        || app.id.to_lowercase().contains(filter)
+        || app.description.to_lowercase().contains(filter)
+}
+
+/// 统一做搜索过滤、分组、排序、计数、详情查找，拼成最终快照。
 #[allow(clippy::too_many_arguments)]
 fn finish_snapshot(
     root: &Path,
@@ -941,12 +1293,12 @@ fn finish_snapshot(
     all_apps: &[DeskItem],
     packages_total: usize,
     desk_error: Option<String>,
-    desk_total: usize,
     autostart_on: bool,
     pkg_query: &str,
     desk_query: &str,
     notice: String,
     detail: Option<&(i32, String)>,
+    prefs: &Prefs,
 ) -> Snapshot {
     let pkg_filter = pkg_query.trim().to_lowercase();
     let mut rows: Vec<PkgItem> = all_pkgs
@@ -963,15 +1315,101 @@ fn finish_snapshot(
     }
 
     let desk_filter = desk_query.trim().to_lowercase();
-    let apps: Vec<DeskItem> = all_apps
+    let families = group_families(all_apps);
+    let family_keys: Vec<String> = families.iter().map(|(key, _, _)| key.clone()).collect();
+    let fam_order = effective_order(&family_keys, &prefs.order);
+    let total_groups = families.len();
+
+    // 每个同系列合并成一张卡：有已部署版本时只显示它，其他版本收进「查看其他版本」。
+    struct Card {
+        key: String,
+        primary: DeskItem,
+        latest: i64,
+        orig: usize,
+    }
+    let mut cards: Vec<Card> = Vec::new();
+    for (idx, (key, _title, members)) in families.iter().enumerate() {
+        let candidates: Vec<DeskItem> = members
+            .iter()
+            .filter(|a| {
+                (!prefs.hide_uninstalled || a.kind == 0)
+                    && (desk_filter.is_empty() || matches_query(a, &desk_filter))
+            })
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        let mut primary = candidates[pick_primary(&candidates)].clone();
+        primary.other_versions = members.len().saturating_sub(1) as i32;
+        let latest = members.iter().map(|a| a.updated).max().unwrap_or(0);
+        cards.push(Card {
+            key: key.clone(),
+            primary,
+            latest,
+            orig: idx,
+        });
+    }
+    match prefs.sort {
+        DeskSort::Custom => {
+            cards.sort_by_key(|c| {
+                (
+                    fam_order
+                        .iter()
+                        .position(|k| k == &c.key)
+                        .unwrap_or(usize::MAX),
+                    c.orig,
+                )
+            });
+        }
+        DeskSort::Name => {
+            cards.sort_by(|a, b| {
+                a.primary
+                    .name
+                    .to_lowercase()
+                    .cmp(&b.primary.name.to_lowercase())
+                    .then(a.orig.cmp(&b.orig))
+            });
+        }
+        DeskSort::Recent => {
+            cards.sort_by(|a, b| {
+                b.latest.cmp(&a.latest).then(
+                    a.primary
+                        .name
+                        .to_lowercase()
+                        .cmp(&b.primary.name.to_lowercase()),
+                )
+            });
+        }
+    }
+    let apps: Vec<DeskItem> = cards.into_iter().map(|c| c.primary).collect();
+
+    // 排序管理页：始终按当前自定义顺序列出全部系列，方便上下调整。
+    let sort_rows: Vec<SortEntry> = fam_order
         .iter()
-        .filter(|a| {
-            desk_filter.is_empty()
-                || a.name.to_lowercase().contains(&desk_filter)
-                || a.id.to_lowercase().contains(&desk_filter)
-                || a.description.to_lowercase().contains(&desk_filter)
+        .enumerate()
+        .filter_map(|(i, key)| {
+            let (_, _, members) = families.iter().find(|(k, _, _)| k == key)?;
+            let primary = &members[pick_primary(members)];
+            let state = match primary.kind {
+                0 if primary.running => "运行中",
+                0 => "已部署",
+                1 => "仅源码",
+                _ => "未找到",
+            };
+            let hint = if members.len() > 1 {
+                format!("{state} · {} 个版本", members.len())
+            } else {
+                state.to_string()
+            };
+            Some(SortEntry {
+                key: key.clone(),
+                name: primary.name.clone(),
+                hint,
+                can_up: i > 0,
+                can_down: i + 1 < fam_order.len(),
+            })
         })
-        .cloned()
         .collect();
 
     let running = service_up(port);
@@ -993,8 +1431,8 @@ fn finish_snapshot(
 
     let desk_count = match desk_error {
         Some(error) => format!("目录读不出来：{error}"),
-        None if desk_filter.is_empty() => desk_total.to_string(),
-        None => format!("{} / {}", apps.len(), desk_total),
+        None if desk_filter.is_empty() && !prefs.hide_uninstalled => total_groups.to_string(),
+        None => format!("{} / {}", apps.len(), total_groups),
     };
     let pkg_count = if pkg_filter.is_empty() {
         packages_total.to_string()
@@ -1005,6 +1443,8 @@ fn finish_snapshot(
     let mut detail_kind = 0;
     let mut detail_desk = empty_desk_item();
     let mut detail_pkg = empty_pkg_item();
+    let mut family_title_out = String::new();
+    let mut family_rows: Vec<DeskItem> = Vec::new();
     if let Some((kind, id)) = detail {
         match kind {
             1 => {
@@ -1017,6 +1457,18 @@ fn finish_snapshot(
                 if let Some(pkg) = all_pkgs.iter().find(|p| &p.id == id) {
                     detail_kind = 2;
                     detail_pkg = pkg.clone();
+                }
+            }
+            3 => detail_kind = 3,
+            4 => detail_kind = 4,
+            5 => {
+                if let Some((_, title, members)) = families.iter().find(|(key, _, _)| key == id) {
+                    detail_kind = 5;
+                    family_title_out = title.clone();
+                    family_rows = members.clone();
+                    for app in &mut family_rows {
+                        app.other_versions = 0;
+                    }
                 }
             }
             _ => {}
@@ -1039,6 +1491,11 @@ fn finish_snapshot(
         notice,
         packages: rows,
         apps,
+        sort_mode: prefs.sort.as_str().to_string(),
+        hide_uninstalled: prefs.hide_uninstalled,
+        sort_rows,
+        family_title: family_title_out,
+        family_rows,
         detail_kind,
         detail_desk,
         detail_pkg,
@@ -1147,6 +1604,10 @@ fn empty_desk_item() -> DeskItem {
         install_dir: String::new(),
         main_exe: String::new(),
         can_start: false,
+        family: String::new(),
+        other_versions: 0,
+        updated: 0,
+        updated_label: String::new(),
         icon_path: String::new(),
         icon: None,
     }
@@ -1188,6 +1649,10 @@ fn desk_rows(
         autostart: Vec<Auto>,
         #[serde(default)]
         main_exe_path: String,
+        #[serde(default)]
+        source: Option<String>,
+        #[serde(default)]
+        registered_at: String,
     }
     #[derive(serde::Deserialize)]
     struct Catalog {
@@ -1241,6 +1706,12 @@ fn desk_rows(
                     .join("  ")
             };
             let main_exe = app.main_exe_path.clone();
+            let install_dir = app.install_dir.clone().unwrap_or_default();
+            let updated = parse_timestamp(&app.registered_at)
+                .or_else(|| file_mtime(&main_exe))
+                .or_else(|| file_mtime(&install_dir))
+                .or_else(|| file_mtime(app.source.as_deref().unwrap_or("")))
+                .unwrap_or(0);
             let icon = icons.get(&main_exe).and_then(|o| o.clone());
             DeskItem {
                 name: if app.name.is_empty() {
@@ -1261,8 +1732,12 @@ fn desk_rows(
                     .collect::<Vec<_>>()
                     .join(", "),
                 autostart: auto,
-                install_dir: app.install_dir.clone().unwrap_or_default(),
+                install_dir,
                 can_start: kind == 0 && !main_exe.is_empty(),
+                family: family_key(&app.id),
+                other_versions: 0,
+                updated,
+                updated_label: format_timestamp(updated),
                 icon_path: main_exe.clone(),
                 main_exe,
                 icon,
@@ -1275,6 +1750,39 @@ fn desk_rows(
 // ---------------------------------------------------------------------------
 // 小工具
 // ---------------------------------------------------------------------------
+
+fn parse_timestamp(text: &str) -> Option<i64> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    chrono::DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|d| d.timestamp())
+}
+
+fn file_mtime(path: &str) -> Option<i64> {
+    if path.is_empty() {
+        return None;
+    }
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    modified
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64)
+}
+
+fn format_timestamp(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
 
 fn start_exe(path: &Path) -> Result<(), String> {
     use std::os::windows::process::CommandExt;

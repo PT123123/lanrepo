@@ -486,7 +486,7 @@ fn cmd_autostart(sub: &str) -> i32 {
     match sub {
         "enable" => {
             let ok = autostart::set_autostart(true);
-            let _ = config::write_settings(&config::Settings { autostart: true });
+            config::write_autostart(true);
             println!(
                 "{}",
                 if ok {
@@ -503,7 +503,7 @@ fn cmd_autostart(sub: &str) -> i32 {
         }
         "disable" => {
             let ok = autostart::set_autostart(false);
-            let _ = config::write_settings(&config::Settings { autostart: false });
+            config::write_autostart(false);
             println!(
                 "{}",
                 if ok {
@@ -669,7 +669,7 @@ pub(crate) fn copy_to_clipboard(text: &str) -> bool {
 fn toggle_autostart(app: &Arc<TrayApp>) {
     let enable = !autostart::autostart_enabled();
     let ok = autostart::set_autostart(enable);
-    let _ = config::write_settings(&config::Settings { autostart: enable });
+    config::write_autostart(enable);
     if !ok {
         eprintln!("改不了开机自启设置");
     }

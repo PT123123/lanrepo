@@ -57,8 +57,19 @@ export struct DeskData {
     install-dir: string,
     main-exe: string,
     can-start: bool,
+    family: string,
+    other-versions: int,
+    updated: string,
     has-icon: bool,
     icon: image,
+}
+
+export struct SortItem {
+    key: string,
+    name: string,
+    hint: string,
+    can-up: bool,
+    can-down: bool,
 }
 
 export struct PkgRow {
@@ -429,6 +440,140 @@ component SettingsToggle inherits Rectangle {
     }
 }
 
+component LinkButton inherits Rectangle {
+    in property <string> label: "";
+    callback clicked();
+
+    height: 20px;
+    width: t.preferred-width + 6px;
+    background: transparent;
+
+    t := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: Palette.accent;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SegButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 28px;
+    width: t.preferred-width + 26px;
+    border-radius: 7px;
+    background: root.active ? Palette.accent : Palette.card-hi;
+    border-width: 1px;
+    border-color: root.active ? transparent : Palette.hairline;
+
+    t := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.active ? #ffffff : Palette.dim;
+        font-size: 11.5px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ArrowButton inherits Rectangle {
+    in property <string> glyph: "↑";
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: root.enabled ? Palette.card-hi : transparent;
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.glyph;
+        color: root.enabled ? Palette.text : Palette.dimmer;
+        font-size: 14px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+}
+
+component SortItemRow inherits Rectangle {
+    in property <SortItem> data;
+    callback up();
+    callback down();
+
+    height: 54px;
+    border-radius: 10px;
+    background: Palette.card;
+    border-width: 1px;
+    border-color: Palette.hairline;
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 10px;
+        spacing: 8px;
+        alignment: LayoutAlignment.stretch;
+        cross-axis-alignment: center;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+
+            Text {
+                text: root.data.name;
+                color: Palette.text;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.hint;
+                color: Palette.dimmer;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+
+        ArrowButton {
+            glyph: "↑";
+            enabled: root.data.can-up;
+            clicked => { root.up(); }
+        }
+
+        ArrowButton {
+            glyph: "↓";
+            enabled: root.data.can-down;
+            clicked => { root.down(); }
+        }
+    }
+}
+
 // ---- 列表行 ----
 
 component DeskRowItem inherits Rectangle {
@@ -436,6 +581,7 @@ component DeskRowItem inherits Rectangle {
 
     callback open();
     callback start();
+    callback open_variants();
 
     height: 76px;
     border-radius: 12px;
@@ -530,9 +676,16 @@ component DeskRowItem inherits Rectangle {
                             : root.data.kind == 1
                                 ? "未部署，没有可执行文件"
                                 : "目录里没有找到安装记录";
+                    horizontal-stretch: 1;
                     color: root.data.running ? Palette.ok : Palette.dim;
                     font-size: 11px;
                     vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if (root.data.other-versions > 0) : LinkButton {
+                    label: "查看其他版本 (" + root.data.other-versions + ")";
+                    clicked => { root.open_variants(); }
                 }
             }
         }
@@ -751,11 +904,15 @@ export component AppWindow inherits Window {
     in property <string> notice: "";
     in property <[DeskRow]> desk-rows: [];
     in property <[PkgRow]> pkg-rows: [];
+    in property <[SortItem]> sort-rows: [];
+    in property <string> sort-mode: "custom";
+    in property <bool> hide-uninstalled: false;
+    in property <string> family-title: "";
+    in property <[DeskRow]> family-rows: [];
     in-out property <string> pkg-query: "";
     in-out property <string> desk-query: "";
-    in-out property <bool> show-settings: false;
 
-    // 详情页：0 = 无, 1 = 电脑端应用, 2 = 手机端应用
+    // 页面：0 = 列表, 1 = 电脑端详情, 2 = 手机端详情, 3 = 设置, 4 = 排序管理, 5 = 同系列其他版本
     in property <int> detail-kind: 0;
     in property <DeskData> detail-desk;
     in property <PkgData> detail-pkg;
@@ -769,6 +926,13 @@ export component AppWindow inherits Window {
     callback search-changed(string, int);
     callback open-desk-detail(string);
     callback open-pkg-detail(string);
+    callback open-settings();
+    callback open-sort();
+    callback open-variants(string);
+    callback set-sort-mode(string);
+    callback set-hide-uninstalled(bool);
+    callback move-desk(string, int);
+    callback reset-desk-order();
     callback close-detail();
 
     VerticalLayout {
@@ -781,7 +945,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 x: 18px;
                 y: 0;
-                width: parent.width - 478px;
+                width: parent.width - 340px;
                 height: parent.height;
                 spacing: 12px;
                 alignment: LayoutAlignment.start;
@@ -820,11 +984,11 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // 右：工具组固定贴右
+            // 右：工具组固定贴右（复制地址已并入设置页）
             Rectangle {
-                x: parent.width - 438px;
+                x: parent.width - 318px;
                 y: 19px;
-                width: 420px;
+                width: 300px;
                 height: 30px;
                 background: transparent;
 
@@ -834,17 +998,11 @@ export component AppWindow inherits Window {
                     alignment: LayoutAlignment.end;
                     cross-axis-alignment: center;
 
-                    if (root.lan-url != "") : IconButton {
-                        label: "复制地址";
-                        icon-kind: 0;
-                        clicked => { root.copy(root.lan-url); }
-                    }
-
                     IconButton {
                         label: "设置";
                         icon-kind: 1;
-                        active: root.show-settings;
-                        clicked => { root.show-settings = !root.show-settings; }
+                        active: root.detail-kind == 3 || root.detail-kind == 4;
+                        clicked => { root.open-settings(); }
                     }
 
                     IconButton {
@@ -1093,6 +1251,7 @@ export component AppWindow inherits Window {
                                 data: row.left;
                                 open => { root.open-desk-detail(row.left.id); }
                                 start => { root.start-app(row.left.main-exe); }
+                                open_variants => { root.open-variants(row.left.family); }
                             }
 
                             if (row.has-right) : DeskRowItem {
@@ -1100,6 +1259,7 @@ export component AppWindow inherits Window {
                                 data: row.right;
                                 open => { root.open-desk-detail(row.right.id); }
                                 start => { root.start-app(row.right.main-exe); }
+                                open_variants => { root.open-variants(row.right.family); }
                             }
                         }
                     }
@@ -1307,7 +1467,7 @@ export component AppWindow inherits Window {
 
                     // 信息卡片
                     Rectangle {
-                        height: 276px;
+                        height: 310px;
                         border-radius: 14px;
                         background: Palette.card;
                         border-width: 1px;
@@ -1346,6 +1506,11 @@ export component AppWindow inherits Window {
                             InfoRow {
                                 label: "版本";
                                 value: root.detail-desk.version == "" ? "—" : root.detail-desk.version;
+                            }
+
+                            InfoRow {
+                                label: "最近更新";
+                                value: root.detail-desk.updated == "" ? "—" : root.detail-desk.updated;
                             }
 
                             InfoPathRow {
@@ -1551,45 +1716,449 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // ===== 设置弹层（内容区右上角，最后声明 => 画在最上层）=====
-            if (root.show-settings) : Rectangle {
-                x: parent.width - 356px;
-                y: 6px;
-                width: 336px;
-                height: 176px;
-                border-radius: 12px;
-                background: #1b202b;
-                border-width: 1px;
-                border-color: rgba(255, 255, 255, 0.1);
+            // ---- 同系列其他版本 ----
+            if (root.detail-kind == 5) : ScrollView {
+                content-width: self.width;
 
                 VerticalLayout {
-                    padding: 14px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 4px;
+                    padding-bottom: 18px;
                     spacing: 10px;
                     alignment: LayoutAlignment.start;
 
                     HorizontalLayout {
-                        height: 30px;
-                        spacing: 10px;
+                        height: 32px;
+                        spacing: 8px;
+                        alignment: LayoutAlignment.start;
+                        cross-axis-alignment: center;
+
+                        IconButton {
+                            label: "返回";
+                            icon-kind: 3;
+                            clicked => { root.close-detail(); }
+                        }
+
+                        Text {
+                            text: root.family-title == "" ? "其他版本" : root.family-title + " · 其他版本";
+                            color: Palette.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: "同系列的其他版本都收在这里；点卡片看详情，或直接启动。";
+                        color: Palette.dimmer;
+                        font-size: 11.5px;
+                    }
+
+                    if (root.family-rows.length == 0) : Rectangle {
+                        height: 100px;
+                        border-radius: 12px;
+                        background: Palette.card;
+
+                        Text {
+                            text: "这个系列没有其他版本了。";
+                            color: Palette.dimmer;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    for row in root.family-rows : Rectangle {
+                        height: 76px;
+                        background: transparent;
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            alignment: LayoutAlignment.start;
+
+                            DeskRowItem {
+                                width: root.cell-w;
+                                data: row.left;
+                                open => { root.open-desk-detail(row.left.id); }
+                                start => { root.start-app(row.left.main-exe); }
+                                open_variants => { root.open-variants(row.left.family); }
+                            }
+
+                            if (row.has-right) : DeskRowItem {
+                                width: root.cell-w;
+                                data: row.right;
+                                open => { root.open-desk-detail(row.right.id); }
+                                start => { root.start-app(row.right.main-exe); }
+                                open_variants => { root.open-variants(row.right.family); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- 设置（独立页面）----
+            if (root.detail-kind == 3) : ScrollView {
+                content-width: self.width;
+
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 4px;
+                    padding-bottom: 18px;
+                    spacing: 12px;
+                    alignment: LayoutAlignment.start;
+
+                    HorizontalLayout {
+                        height: 32px;
+                        spacing: 8px;
+                        alignment: LayoutAlignment.start;
+                        cross-axis-alignment: center;
+
+                        IconButton {
+                            label: "返回";
+                            icon-kind: 3;
+                            clicked => { root.close-detail(); }
+                        }
+
+                        Text {
+                            text: "设置";
+                            color: Palette.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // 常规
+                    Rectangle {
+                        height: 200px;
+                        border-radius: 14px;
+                        background: Palette.card;
+                        border-width: 1px;
+                        border-color: Palette.hairline;
+
+                        VerticalLayout {
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            padding-top: 14px;
+                            padding-bottom: 12px;
+                            spacing: 0px;
+                            alignment: LayoutAlignment.start;
+
+                            SectionTitle {
+                                text: "常规";
+                                height: 28px;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle { height: 1px; background: Palette.hairline; }
+
+                            HorizontalLayout {
+                                height: 44px;
+                                spacing: 10px;
+                                alignment: LayoutAlignment.stretch;
+                                cross-axis-alignment: center;
+
+                                VerticalLayout {
+                                    spacing: 1px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "开机自启";
+                                        color: Palette.text;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.autostart-hint;
+                                        color: Palette.dimmer;
+                                        font-size: 10.5px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: transparent;
+                                }
+
+                                SettingsToggle {
+                                    on: root.autostart-on;
+                                    toggled => { root.set-autostart(!root.autostart-on); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 36px;
+                                spacing: 8px;
+                                alignment: LayoutAlignment.stretch;
+                                cross-axis-alignment: center;
+
+                                Text {
+                                    text: "局域网地址";
+                                    width: 96px;
+                                    color: Palette.dimmer;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: root.lan-url == "" ? "没有检测到局域网地址" : root.lan-url;
+                                    horizontal-stretch: 1;
+                                    color: Palette.text;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if (root.lan-url != "") : SmallIconButton {
+                                    icon-kind: 0;
+                                    clicked => { root.copy(root.lan-url); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 36px;
+                                spacing: 8px;
+                                alignment: LayoutAlignment.stretch;
+                                cross-axis-alignment: center;
+
+                                Text {
+                                    text: "仓库目录";
+                                    width: 96px;
+                                    color: Palette.dimmer;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: root.repo-root;
+                                    horizontal-stretch: 1;
+                                    color: Palette.dim;
+                                    font-size: 11.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                SmallIconButton {
+                                    icon-kind: 4;
+                                    clicked => { root.open-path(root.repo-root); }
+                                }
+                            }
+
+                            Text {
+                                text: root.mdns-hint;
+                                color: Palette.dimmer;
+                                font-size: 10.5px;
+                                height: 22px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // 电脑端应用列表
+                    Rectangle {
+                        height: 196px;
+                        border-radius: 14px;
+                        background: Palette.card;
+                        border-width: 1px;
+                        border-color: Palette.hairline;
+
+                        VerticalLayout {
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            padding-top: 14px;
+                            padding-bottom: 12px;
+                            spacing: 0px;
+                            alignment: LayoutAlignment.start;
+
+                            SectionTitle {
+                                text: "电脑端应用列表";
+                                height: 28px;
+                                vertical-alignment: center;
+                            }
+
+                            Rectangle { height: 1px; background: Palette.hairline; }
+
+                            HorizontalLayout {
+                                height: 42px;
+                                spacing: 8px;
+                                alignment: LayoutAlignment.start;
+                                cross-axis-alignment: center;
+
+                                Text {
+                                    text: "排序方式";
+                                    width: 96px;
+                                    color: Palette.dimmer;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+
+                                SegButton {
+                                    label: "自定义";
+                                    active: root.sort-mode == "custom";
+                                    clicked => { root.set-sort-mode("custom"); }
+                                }
+
+                                SegButton {
+                                    label: "名称";
+                                    active: root.sort-mode == "name";
+                                    clicked => { root.set-sort-mode("name"); }
+                                }
+
+                                SegButton {
+                                    label: "最近更新";
+                                    active: root.sort-mode == "recent";
+                                    clicked => { root.set-sort-mode("recent"); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 44px;
+                                spacing: 10px;
+                                alignment: LayoutAlignment.stretch;
+                                cross-axis-alignment: center;
+
+                                VerticalLayout {
+                                    spacing: 1px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "隐藏未安装";
+                                        color: Palette.text;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "只显示已部署的应用，仅源码/未找到的收起来";
+                                        color: Palette.dimmer;
+                                        font-size: 10.5px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: transparent;
+                                }
+
+                                SettingsToggle {
+                                    on: root.hide-uninstalled;
+                                    toggled => { root.set-hide-uninstalled(!root.hide-uninstalled); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                height: 42px;
+                                spacing: 10px;
+                                alignment: LayoutAlignment.stretch;
+                                cross-axis-alignment: center;
+
+                                VerticalLayout {
+                                    spacing: 1px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "调整排序";
+                                        color: Palette.text;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: "自定义各系列在首页的先后顺序";
+                                        color: Palette.dimmer;
+                                        font-size: 10.5px;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: transparent;
+                                }
+
+                                IconButton {
+                                    label: "调整排序";
+                                    icon-kind: 9;
+                                    clicked => { root.open-sort(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 关于
+                    Rectangle {
+                        height: 76px;
+                        border-radius: 14px;
+                        background: Palette.card;
+                        border-width: 1px;
+                        border-color: Palette.hairline;
+
+                        HorizontalLayout {
+                            padding-left: 18px;
+                            padding-right: 18px;
+                            spacing: 10px;
+                            alignment: LayoutAlignment.stretch;
+                            cross-axis-alignment: center;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+
+                                Text {
+                                    text: "lanrepo " + root.version;
+                                    color: Palette.text;
+                                    font-size: 12.5px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "原生 Slint 界面 · 单文件无运行时";
+                                    color: Palette.dimmer;
+                                    font-size: 10.5px;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- 电脑端排序 ----
+            if (root.detail-kind == 4) : ScrollView {
+                content-width: self.width;
+
+                VerticalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    padding-top: 4px;
+                    padding-bottom: 18px;
+                    spacing: 10px;
+                    alignment: LayoutAlignment.start;
+
+                    HorizontalLayout {
+                        height: 32px;
+                        spacing: 8px;
                         alignment: LayoutAlignment.stretch;
                         cross-axis-alignment: center;
 
-                        VerticalLayout {
-                            spacing: 1px;
-                            alignment: center;
+                        IconButton {
+                            label: "返回";
+                            icon-kind: 3;
+                            clicked => { root.close-detail(); }
+                        }
 
-                            Text {
-                                text: "开机自启";
-                                color: Palette.text;
-                                font-size: 12.5px;
-                                font-weight: 600;
-                            }
-
-                            Text {
-                                text: root.autostart-hint;
-                                color: Palette.dimmer;
-                                font-size: 10.5px;
-                                overflow: elide;
-                            }
+                        Text {
+                            text: "电脑端排序";
+                            color: Palette.text;
+                            font-size: 14px;
+                            font-weight: 600;
+                            vertical-alignment: center;
                         }
 
                         Rectangle {
@@ -1597,61 +2166,24 @@ export component AppWindow inherits Window {
                             background: transparent;
                         }
 
-                        SettingsToggle {
-                            on: root.autostart-on;
-                            toggled => { root.set-autostart(!root.autostart-on); }
-                        }
-                    }
-
-                    Rectangle { height: 1px; background: Palette.hairline; }
-
-                    HorizontalLayout {
-                        height: 28px;
-                        spacing: 6px;
-                        alignment: LayoutAlignment.stretch;
-                        cross-axis-alignment: center;
-
-                        Text {
-                            text: root.lan-url == "" ? "没有检测到局域网地址" : root.lan-url;
-                            horizontal-stretch: 1;
-                            color: Palette.dim;
-                            font-size: 11.5px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        SmallIconButton {
-                            icon-kind: 0;
-                            clicked => { root.copy(root.lan-url); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        height: 28px;
-                        spacing: 6px;
-                        alignment: LayoutAlignment.stretch;
-                        cross-axis-alignment: center;
-
-                        Text {
-                            text: root.repo-root;
-                            horizontal-stretch: 1;
-                            color: Palette.dim;
-                            font-size: 11.5px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        SmallIconButton {
-                            icon-kind: 4;
-                            clicked => { root.open-path(root.repo-root); }
+                        IconButton {
+                            label: "恢复默认";
+                            icon-kind: 2;
+                            clicked => { root.reset-desk-order(); }
                         }
                     }
 
                     Text {
-                        text: root.mdns-hint;
+                        text: "用 ↑ ↓ 调整「自定义」排序下的先后顺序；同系列的多个版本合并为一项。";
                         color: Palette.dimmer;
-                        font-size: 10.5px;
-                        overflow: elide;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+
+                    for item in root.sort-rows : SortItemRow {
+                        data: item;
+                        up => { root.move-desk(item.key, -1); }
+                        down => { root.move-desk(item.key, 1); }
                     }
                 }
             }

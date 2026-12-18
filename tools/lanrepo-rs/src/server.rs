@@ -172,6 +172,9 @@ impl RepoService {
             "autostart": values.autostart,
             "autostartActive": active,
             "autostartCommand": crate::autostart::autostart_commandline(),
+            "deskSort": values.desk_sort,
+            "hideUninstalled": values.hide_uninstalled,
+            "deskOrder": values.desk_order,
         })
     }
 
@@ -202,15 +205,39 @@ impl RepoService {
     pub fn update_settings(&self, patch: &serde_json::Value) -> serde_json::Value {
         let mut settings: Settings = crate::config::read_settings();
         let mut changed = false;
+        let mut autostart_changed = false;
         if let Some(v) = patch.get("autostart").and_then(|v| v.as_bool()) {
             settings.autostart = v;
+            autostart_changed = true;
+            changed = true;
+        }
+        if let Some(v) = patch.get("deskSort").and_then(|v| v.as_str()) {
+            settings.desk_sort = match v {
+                "name" => "name",
+                "recent" => "recent",
+                _ => "custom",
+            }
+            .to_string();
+            changed = true;
+        }
+        if let Some(v) = patch.get("hideUninstalled").and_then(|v| v.as_bool()) {
+            settings.hide_uninstalled = v;
+            changed = true;
+        }
+        if let Some(list) = patch.get("deskOrder").and_then(|v| v.as_array()) {
+            settings.desk_order = list
+                .iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect();
             changed = true;
         }
         if changed {
             let _ = crate::config::write_settings(&settings);
-            let _ = crate::autostart::set_autostart(settings.autostart);
-            if let Ok(mut c) = self.autostart_cache.lock() {
-                *c = None;
+            if autostart_changed {
+                let _ = crate::autostart::set_autostart(settings.autostart);
+                if let Ok(mut c) = self.autostart_cache.lock() {
+                    *c = None;
+                }
             }
         }
         self.settings(true)
