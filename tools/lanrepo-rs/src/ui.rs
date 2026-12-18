@@ -5,15 +5,18 @@
 //!
 //! 线程分工：
 //! - 主线程：Slint 事件循环，只画界面；
-//! - `lanrepo-ui-data` 线程：读索引 / 扫进程 / 跑动作（复制、启动、改开机自启），
+//! - `lanrepo-ui-data` 线程：读索引 / 扫进程 / 抠图标 / 跑动作（复制、启动、改开机自启），
 //!   再把结果推回事件循环。界面线程里没有任何磁盘或子进程调用，不会卡帧。
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use slint::{Color, ModelRc, VecModel};
+use slint::{Color, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 
 slint::include_modules!();
 
@@ -24,11 +27,14 @@ const TICK: Duration = Duration::from_secs(10);
 enum Cmd {
     Refresh,
     Search { tab: i32, query: String },
-    SelectTab,
+    SelectTab(i32),
     Copy(String),
     Open(String),
     Start(String),
     Autostart(bool),
+    OpenDeskDetail(String),
+    OpenPkgDetail(String),
+    CloseDetail,
 }
 
 /// 启动窗口。返回进程退出码。
@@ -45,6 +51,11 @@ pub fn run(root: PathBuf, port: u16) -> i32 {
             return 1;
         }
     };
+
+    // 窗口显示之前先把关键状态摆正，避免第一帧闪一下「服务已停止」。
+    ui.set_version(crate::VERSION.into());
+    ui.set_repo_root(root.to_string_lossy().to_string().into());
+    ui.set_service_running(service_up(port));
 
     let (tx, rx) = channel::<Cmd>();
     {
@@ -78,10 +89,9 @@ pub fn run(root: PathBuf, port: u16) -> i32 {
         });
     }
     {
-        // 切标签页时顺便现扫一次，别拿几分钟前的运行状态糊弄人。
         let tx = tx.clone();
-        ui.on_select_tab(move |_tab| {
-            let _ = tx.send(Cmd::SelectTab);
+        ui.on_select_tab(move |tab| {
+            let _ = tx.send(Cmd::SelectTab(tab));
         });
     }
     {
@@ -93,7 +103,24 @@ pub fn run(root: PathBuf, port: u16) -> i32 {
             });
         });
     }
-    ui.set_version(crate::VERSION.into());
+    {
+        let tx = tx.clone();
+        ui.on_open_desk_detail(move |id| {
+            let _ = tx.send(Cmd::OpenDeskDetail(id.to_string()));
+        });
+    }
+    {
+        let tx = tx.clone();
+        ui.on_open_pkg_detail(move |id| {
+            let _ = tx.send(Cmd::OpenPkgDetail(id.to_string()));
+        });
+    }
+    {
+        let tx = tx.clone();
+        ui.on_close_detail(move || {
+            let _ = tx.send(Cmd::CloseDetail);
+        });
+    }
 
     let weak = ui.as_weak();
     if let Err(error) = std::thread::Builder::new()
@@ -117,6 +144,73 @@ pub fn run(root: PathBuf, port: u16) -> i32 {
 // 后台线程：读数据 + 执行动作
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 图标数据：后台线程只准备「可 Send 的原始数据」，真正建 Image 在界面线程做
+// （slint::Image 不能跨线程传）。界面线程按 id 缓存解码结果，不重复解码。
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum IconSource {
+    Rgba {
+        width: u32,
+        height: u32,
+        bytes: Arc<Vec<u8>>,
+    },
+    Encoded {
+        bytes: Arc<Vec<u8>>,
+        format: &'static str,
+    },
+}
+
+#[derive(Clone)]
+struct IconEntry {
+    id: u64,
+    source: IconSource,
+}
+
+thread_local! {
+    static ICON_CACHE: RefCell<HashMap<u64, Option<Image>>> = RefCell::new(HashMap::new());
+}
+
+fn resolve_icon(entry: &Option<IconEntry>) -> (bool, Image) {
+    let Some(entry) = entry else {
+        return (false, Image::default());
+    };
+    ICON_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(hit) = map.get(&entry.id) {
+            return match hit {
+                Some(img) => (true, img.clone()),
+                None => (false, Image::default()),
+            };
+        }
+        let decoded = match &entry.source {
+            IconSource::Rgba {
+                width,
+                height,
+                bytes,
+            } => {
+                let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(*width, *height);
+                if buffer.as_bytes().len() == bytes.len() {
+                    buffer.make_mut_bytes().copy_from_slice(bytes);
+                    Some(Image::from_rgba8(buffer))
+                } else {
+                    None
+                }
+            }
+            IconSource::Encoded { bytes, format } => {
+                Image::load_from_data(bytes, Some(format)).ok()
+            }
+        };
+        map.insert(entry.id, decoded.clone());
+        match decoded {
+            Some(img) => (true, img),
+            None => (false, Image::default()),
+        }
+    })
+}
+
+#[derive(Clone)]
 struct PkgItem {
     name: String,
     id: String,
@@ -129,8 +223,11 @@ struct PkgItem {
     hue_a: Color,
     hue_b: Color,
     apk_path: String,
+    icon_path: String,
+    icon: Option<IconEntry>,
 }
 
+#[derive(Clone)]
 struct DeskItem {
     name: String,
     id: String,
@@ -144,6 +241,8 @@ struct DeskItem {
     install_dir: String,
     main_exe: String,
     can_start: bool,
+    icon_path: String,
+    icon: Option<IconEntry>,
 }
 
 /// 一次完整的界面数据。
@@ -159,6 +258,9 @@ struct Snapshot {
     notice: String,
     packages: Vec<PkgItem>,
     apps: Vec<DeskItem>,
+    detail_kind: i32,
+    detail_desk: DeskItem,
+    detail_pkg: PkgItem,
 }
 
 /// 索引解析缓存：文件（mtime + 大小）没变就不重读 index-v2.json。
@@ -177,6 +279,11 @@ fn worker(ui: slint::Weak<AppWindow>, root: PathBuf, port: u16, rx: Receiver<Cmd
     let mut notice = String::new();
     // 开机自启状态要跑 schtasks，不能每轮都问，只在启动和切换后更新。
     let mut autostart_on = crate::autostart::autostart_enabled();
+    // 详情页选中的项目：(1 = 电脑端, 2 = 手机端, id)
+    let mut detail: Option<(i32, String)> = None;
+    // 图标缓存：路径 → 图（失败也记住，别每轮重抠）
+    let mut icons: HashMap<String, Option<IconEntry>> = HashMap::new();
+    let mut next_icon_id: u64 = 1;
 
     let mut first = true;
     loop {
@@ -196,9 +303,25 @@ fn worker(ui: slint::Weak<AppWindow>, root: PathBuf, port: u16, rx: Receiver<Cmd
         let mut wanted = cmds.is_empty();
         for cmd in cmds {
             match cmd {
-                Cmd::Refresh | Cmd::SelectTab => wanted = true,
+                Cmd::Refresh => wanted = true,
+                Cmd::SelectTab(_tab) => {
+                    detail = None;
+                    wanted = true;
+                }
+                Cmd::OpenDeskDetail(id) => {
+                    detail = Some((1, id));
+                    wanted = true;
+                }
+                Cmd::OpenPkgDetail(id) => {
+                    detail = Some((2, id));
+                    wanted = true;
+                }
+                Cmd::CloseDetail => {
+                    detail = None;
+                    wanted = true;
+                }
                 Cmd::Search { tab, query } => {
-                    if tab == 2 {
+                    if tab == 0 {
                         desk_query = query;
                     } else {
                         pkg_query = query;
@@ -253,12 +376,129 @@ fn worker(ui: slint::Weak<AppWindow>, root: PathBuf, port: u16, rx: Receiver<Cmd
             &pkg_query,
             &desk_query,
             notice.clone(),
+            detail.as_ref(),
+            &icons,
+        );
+        let pending = pending_icons(&snapshot, &icons);
+        let alive = ui.upgrade_in_event_loop(move |ui| apply(&ui, snapshot));
+        if alive.is_err() {
+            break;
+        }
+        if pending.is_empty() {
+            continue;
+        }
+
+        // 图标在后台线程慢慢抠（解压 APK / 读 exe 资源），好了再把新快照推上去。
+        for path in pending {
+            if icons.contains_key(&path) {
+                continue;
+            }
+            let entry = load_icon(&path).map(|source| {
+                let id = next_icon_id;
+                next_icon_id += 1;
+                IconEntry { id, source }
+            });
+            icons.insert(path, entry);
+        }
+        let snapshot = collect(
+            &root,
+            port,
+            &mut index,
+            autostart_on,
+            &pkg_query,
+            &desk_query,
+            notice.clone(),
+            detail.as_ref(),
+            &icons,
         );
         let alive = ui.upgrade_in_event_loop(move |ui| apply(&ui, snapshot));
         if alive.is_err() {
-            // 窗口已经关了，后台线程也没必要活着。
             break;
         }
+    }
+}
+
+/// 快照里还没抠过图标的路径（去重）。
+fn pending_icons(snap: &Snapshot, icons: &HashMap<String, Option<IconEntry>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |path: &str| {
+        if !path.is_empty() && !icons.contains_key(path) && !out.iter().any(|p| p == path) {
+            out.push(path.to_string());
+        }
+    };
+    for p in &snap.packages {
+        push(&p.icon_path);
+    }
+    for a in &snap.apps {
+        push(&a.icon_path);
+    }
+    out
+}
+
+/// 设法拿到一个图标的原始数据。apk 里提取，exe 走 Win32。
+fn load_icon(path: &str) -> Option<IconSource> {
+    let file = Path::new(path);
+    if !file.is_file() {
+        return None;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".exe") {
+        let rgba = crate::exeicon::exe_icon(file)?;
+        return Some(IconSource::Rgba {
+            width: rgba.width,
+            height: rgba.height,
+            bytes: Arc::new(rgba.bytes),
+        });
+    }
+    let asset = crate::apkicon::extract_from_apk(file)?;
+    let format: &'static str = match asset.ext {
+        "png" => "png",
+        "svg" => "svg",
+        "webp" => "webp",
+        _ => return None,
+    };
+    Some(IconSource::Encoded {
+        bytes: Arc::new(asset.data),
+        format,
+    })
+}
+
+fn to_pkg_data(p: PkgItem) -> PkgData {
+    let (has_icon, icon) = resolve_icon(&p.icon);
+    PkgData {
+        name: p.name.into(),
+        id: p.id.into(),
+        version: p.version.into(),
+        size: p.size.into(),
+        arch: p.arch.into(),
+        versions: p.versions,
+        versions_label: p.versions_label.into(),
+        initial: p.initial.into(),
+        hue_a: p.hue_a,
+        hue_b: p.hue_b,
+        apk_path: p.apk_path.into(),
+        has_icon,
+        icon,
+    }
+}
+
+fn to_desk_data(a: DeskItem) -> DeskData {
+    let (has_icon, icon) = resolve_icon(&a.icon);
+    DeskData {
+        name: a.name.into(),
+        id: a.id.into(),
+        version: a.version.into(),
+        status: a.status.into(),
+        kind: a.kind,
+        description: a.description.into(),
+        running: a.running,
+        pid: a.pid.into(),
+        autostart: a.autostart.into(),
+        install_dir: a.install_dir.into(),
+        main_exe: a.main_exe.into(),
+        can_start: a.can_start,
+        has_icon,
+        icon,
     }
 }
 
@@ -273,23 +513,7 @@ fn apply(ui: &AppWindow, snap: Snapshot) {
     ui.set_autostart_hint(snap.autostart_hint.into());
     ui.set_notice(snap.notice.into());
 
-    let packages: Vec<PkgData> = snap
-        .packages
-        .into_iter()
-        .map(|p| PkgData {
-            name: p.name.into(),
-            id: p.id.into(),
-            version: p.version.into(),
-            size: p.size.into(),
-            arch: p.arch.into(),
-            versions: p.versions,
-            versions_label: p.versions_label.into(),
-            initial: p.initial.into(),
-            hue_a: p.hue_a,
-            hue_b: p.hue_b,
-            apk_path: p.apk_path.into(),
-        })
-        .collect();
+    let packages: Vec<PkgData> = snap.packages.into_iter().map(to_pkg_data).collect();
     // 双列：两两一组，单数个的右边留空
     let mut pkg_rows = Vec::with_capacity(packages.len().div_ceil(2));
     let mut iter = packages.into_iter();
@@ -297,44 +521,31 @@ fn apply(ui: &AppWindow, snap: Snapshot) {
         let right = iter.next();
         pkg_rows.push(PkgRow {
             left,
-            right: right.clone().unwrap_or_else(empty_pkg),
+            right: right.clone().unwrap_or_else(empty_pkg_data),
             has_right: right.is_some(),
         });
     }
     ui.set_pkg_rows(ModelRc::new(VecModel::from(pkg_rows)));
 
-    let apps: Vec<DeskData> = snap
-        .apps
-        .into_iter()
-        .map(|a| DeskData {
-            name: a.name.into(),
-            id: a.id.into(),
-            version: a.version.into(),
-            status: a.status.into(),
-            kind: a.kind,
-            description: a.description.into(),
-            running: a.running,
-            pid: a.pid.into(),
-            autostart: a.autostart.into(),
-            install_dir: a.install_dir.into(),
-            main_exe: a.main_exe.into(),
-            can_start: a.can_start,
-        })
-        .collect();
+    let apps: Vec<DeskData> = snap.apps.into_iter().map(to_desk_data).collect();
     let mut desk_rows = Vec::with_capacity(apps.len().div_ceil(2));
     let mut iter = apps.into_iter();
     while let Some(left) = iter.next() {
         let right = iter.next();
         desk_rows.push(DeskRow {
             left,
-            right: right.clone().unwrap_or_else(empty_desk),
+            right: right.clone().unwrap_or_else(empty_desk_data),
             has_right: right.is_some(),
         });
     }
     ui.set_desk_rows(ModelRc::new(VecModel::from(desk_rows)));
+
+    ui.set_detail_kind(snap.detail_kind);
+    ui.set_detail_desk(to_desk_data(snap.detail_desk));
+    ui.set_detail_pkg(to_pkg_data(snap.detail_pkg));
 }
 
-fn empty_pkg() -> PkgData {
+fn empty_pkg_data() -> PkgData {
     PkgData {
         name: "".into(),
         id: "".into(),
@@ -347,10 +558,12 @@ fn empty_pkg() -> PkgData {
         hue_a: Color::from_rgb_u8(0, 0, 0),
         hue_b: Color::from_rgb_u8(0, 0, 0),
         apk_path: "".into(),
+        has_icon: false,
+        icon: Image::default(),
     }
 }
 
-fn empty_desk() -> DeskData {
+fn empty_desk_data() -> DeskData {
     DeskData {
         name: "".into(),
         id: "".into(),
@@ -364,6 +577,8 @@ fn empty_desk() -> DeskData {
         install_dir: "".into(),
         main_exe: "".into(),
         can_start: false,
+        has_icon: false,
+        icon: Image::default(),
     }
 }
 
@@ -371,6 +586,7 @@ fn empty_desk() -> DeskData {
 // 数据采集
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn collect(
     root: &Path,
     port: u16,
@@ -379,18 +595,22 @@ fn collect(
     pkg_query: &str,
     desk_query: &str,
     notice: String,
+    detail: Option<&(i32, String)>,
+    icons: &HashMap<String, Option<IconEntry>>,
 ) -> Snapshot {
     let packages = load_index(root, index);
 
+    let all_pkgs: Vec<PkgItem> = packages.iter().map(|p| pkg_item(root, p, icons)).collect();
+
     let pkg_filter = pkg_query.trim().to_lowercase();
-    let mut rows: Vec<PkgItem> = packages
+    let mut rows: Vec<PkgItem> = all_pkgs
         .iter()
         .filter(|p| {
             pkg_filter.is_empty()
                 || p.name.to_lowercase().contains(&pkg_filter)
                 || p.id.to_lowercase().contains(&pkg_filter)
         })
-        .map(|p| pkg_item(root, p))
+        .cloned()
         .collect();
     if !pkg_filter.is_empty() {
         rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -398,20 +618,19 @@ fn collect(
 
     let desk = crate::desktop::catalog_json(root);
     let desk_filter = desk_query.trim().to_lowercase();
-    let (mut apps, desk_error, running_count, desk_total) = desk_rows(&desk);
-    if !desk_filter.is_empty() {
-        apps.retain(|a| {
-            a.name.to_lowercase().contains(&desk_filter)
+    let (all_apps, desk_error, _running_count, desk_total) = desk_rows(&desk, icons);
+    let apps: Vec<DeskItem> = all_apps
+        .iter()
+        .filter(|a| {
+            desk_filter.is_empty()
+                || a.name.to_lowercase().contains(&desk_filter)
                 || a.id.to_lowercase().contains(&desk_filter)
                 || a.description.to_lowercase().contains(&desk_filter)
-        });
-    }
+        })
+        .cloned()
+        .collect();
 
-    let running = TcpStream::connect_timeout(
-        &SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_millis(150),
-    )
-    .is_ok();
+    let running = service_up(port);
 
     let ips = crate::netinfo::probe();
     let lan_url = ips
@@ -424,11 +643,10 @@ fn collect(
         if running {
             "已广播"
         } else {
-            "服务停了就没广播"
+            "服务未运行"
         }
     );
 
-    // 标签上只挂数字：不筛选时是总数，筛选中是「命中 / 总数」
     let desk_count = match desk_error {
         Some(error) => format!("目录读不出来：{error}"),
         None if desk_filter.is_empty() => desk_total.to_string(),
@@ -439,7 +657,27 @@ fn collect(
     } else {
         format!("{} / {}", rows.len(), packages.len())
     };
-    let _ = running_count;
+
+    let mut detail_kind = 0;
+    let mut detail_desk = empty_desk_item();
+    let mut detail_pkg = empty_pkg_item();
+    if let Some((kind, id)) = detail {
+        match kind {
+            1 => {
+                if let Some(app) = all_apps.iter().find(|a| &a.id == id) {
+                    detail_kind = 1;
+                    detail_desk = app.clone();
+                }
+            }
+            2 => {
+                if let Some(pkg) = all_pkgs.iter().find(|p| &p.id == id) {
+                    detail_kind = 2;
+                    detail_pkg = pkg.clone();
+                }
+            }
+            _ => {}
+        }
+    }
 
     Snapshot {
         service_running: running,
@@ -457,7 +695,18 @@ fn collect(
         notice,
         packages: rows,
         apps,
+        detail_kind,
+        detail_desk,
+        detail_pkg,
     }
+}
+
+fn service_up(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(150),
+    )
+    .is_ok()
 }
 
 /// 读 index-v2.json（按 mtime + 大小缓存）。
@@ -477,7 +726,11 @@ fn load_index(root: &Path, index: &mut IndexCache) -> Vec<crate::repo::Package> 
     packages
 }
 
-fn pkg_item(root: &Path, pkg: &crate::repo::Package) -> PkgItem {
+fn pkg_item(
+    root: &Path,
+    pkg: &crate::repo::Package,
+    icons: &HashMap<String, Option<IconEntry>>,
+) -> PkgItem {
     let latest = pkg.latest();
     let hash = hue_of(&pkg.id);
     let label = if pkg.name.trim().is_empty() {
@@ -485,6 +738,15 @@ fn pkg_item(root: &Path, pkg: &crate::repo::Package) -> PkgItem {
     } else {
         pkg.name.clone()
     };
+    let apk_path = latest
+        .map(|v| {
+            root.join("repo")
+                .join(v.file.trim_start_matches('/'))
+                .to_string_lossy()
+                .to_string()
+        })
+        .unwrap_or_default();
+    let icon = icons.get(&apk_path).and_then(|o| o.clone());
     PkgItem {
         name: label.clone(),
         id: pkg.id.clone(),
@@ -504,18 +766,53 @@ fn pkg_item(root: &Path, pkg: &crate::repo::Package) -> PkgItem {
             .to_string(),
         hue_a: hsl(hash as f32, 0.58, 0.46),
         hue_b: hsl(((hash + 38) % 360) as f32, 0.58, 0.34),
-        apk_path: latest
-            .map(|v| {
-                root.join("repo")
-                    .join(v.file.trim_start_matches('/'))
-                    .to_string_lossy()
-                    .to_string()
-            })
-            .unwrap_or_default(),
+        icon_path: apk_path.clone(),
+        apk_path,
+        icon,
     }
 }
 
-fn desk_rows(catalog: &serde_json::Value) -> (Vec<DeskItem>, Option<String>, i32, usize) {
+fn empty_pkg_item() -> PkgItem {
+    PkgItem {
+        name: String::new(),
+        id: String::new(),
+        version: String::new(),
+        size: String::new(),
+        arch: String::new(),
+        versions: 0,
+        versions_label: String::new(),
+        initial: String::new(),
+        hue_a: Color::from_rgb_u8(0, 0, 0),
+        hue_b: Color::from_rgb_u8(0, 0, 0),
+        apk_path: String::new(),
+        icon_path: String::new(),
+        icon: None,
+    }
+}
+
+fn empty_desk_item() -> DeskItem {
+    DeskItem {
+        name: String::new(),
+        id: String::new(),
+        version: String::new(),
+        status: String::new(),
+        kind: 2,
+        description: String::new(),
+        running: false,
+        pid: String::new(),
+        autostart: String::new(),
+        install_dir: String::new(),
+        main_exe: String::new(),
+        can_start: false,
+        icon_path: String::new(),
+        icon: None,
+    }
+}
+
+fn desk_rows(
+    catalog: &serde_json::Value,
+    icons: &HashMap<String, Option<IconEntry>>,
+) -> (Vec<DeskItem>, Option<String>, i32, usize) {
     #[derive(serde::Deserialize)]
     struct Auto {
         #[serde(default)]
@@ -601,6 +898,7 @@ fn desk_rows(catalog: &serde_json::Value) -> (Vec<DeskItem>, Option<String>, i32
                     .join("  ")
             };
             let main_exe = app.main_exe_path.clone();
+            let icon = icons.get(&main_exe).and_then(|o| o.clone());
             DeskItem {
                 name: if app.name.is_empty() {
                     app.id.clone()
@@ -622,7 +920,9 @@ fn desk_rows(catalog: &serde_json::Value) -> (Vec<DeskItem>, Option<String>, i32
                 autostart: auto,
                 install_dir: app.install_dir.clone().unwrap_or_default(),
                 can_start: kind == 0 && !main_exe.is_empty(),
+                icon_path: main_exe.clone(),
                 main_exe,
+                icon,
             }
         })
         .collect();
@@ -680,17 +980,4 @@ fn fmt_bytes(bytes: u64) -> String {
         format!("{value:.0}")
     };
     format!("{text} {}", units[i])
-}
-
-fn fmt_time(iso: Option<&str>) -> String {
-    let Some(iso) = iso else {
-        return "—".to_string();
-    };
-    match chrono::DateTime::parse_from_rfc3339(iso) {
-        Ok(dt) => dt
-            .with_timezone(&chrono::Local)
-            .format("%Y-%m-%d %H:%M")
-            .to_string(),
-        Err(_) => iso.to_string(),
-    }
 }

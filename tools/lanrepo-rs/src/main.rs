@@ -31,6 +31,7 @@ mod apkicon;
 mod autostart;
 mod config;
 mod desktop;
+mod exeicon;
 mod firewall;
 mod icon;
 mod instance;
@@ -603,7 +604,6 @@ fn run_message_loop(app: Arc<TrayApp>) -> i32 {
                 match action {
                     TrayAction::Open => open_ui(&app.service),
                     TrayAction::CopyUrl => copy_lan_url(&app.service),
-                    TrayAction::ToggleService => toggle_service(&app),
                     TrayAction::ToggleAutostart => toggle_autostart(&app),
                     TrayAction::Quit => quit.store(true, Ordering::SeqCst),
                 }
@@ -663,17 +663,6 @@ pub(crate) fn copy_to_clipboard(text: &str) -> bool {
 ///
 /// 停止靠 `stop_flag`：HTTP 线程看到标志就退出循环、drop 掉 listener，端口随之释放。
 /// 启动时先把标志清掉，再起一个新线程。
-fn toggle_service(app: &Arc<TrayApp>) {
-    let service = &app.service;
-    if service.running() {
-        service.stop();
-        eprintln!("服务已停止");
-    } else if let Err(e) = service.restart() {
-        eprintln!("服务起不来：{e}");
-    }
-    app.refresh();
-}
-
 fn toggle_autostart(app: &Arc<TrayApp>) {
     let enable = !autostart::autostart_enabled();
     let ok = autostart::set_autostart(enable);

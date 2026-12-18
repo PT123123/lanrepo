@@ -2436,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "lanrepo"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "chrono",
  "mdns-sd",

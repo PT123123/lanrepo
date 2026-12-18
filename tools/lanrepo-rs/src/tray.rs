@@ -1,8 +1,8 @@
 //! Windows 托盘图标。
 //!
 //! 一个进程两件事：起 HTTP 服务 + 在托盘里常驻。
-//! 菜单里的"启动/停止服务"真的能停（服务跑在本进程的一个线程里），
-//! 所以托盘图标退出时服务也一起没了，不会留一个孤儿进程占着 8080。
+//! 托盘退出时服务也一起没了，不会留一个孤儿进程占着 8080。
+//! 菜单只保留「打开管理界面 / 复制地址 / 开机自启 / 退出」，不提供停止服务。
 //!
 //! 菜单项用 muda 的 `MenuId` + 事件接收器（muda 0.17 没有闭包回调的 API），
 //! 事件在 Win32 消息循环里收，处理完再回到循环。
@@ -20,7 +20,6 @@ use crate::server::RepoService;
 pub const ID_OPEN: &str = "open";
 pub const ID_COPY: &str = "copy";
 pub const ID_STATUS: &str = "status";
-pub const ID_TOGGLE: &str = "toggle";
 pub const ID_AUTOSTART: &str = "autostart";
 pub const ID_QUIT: &str = "quit";
 
@@ -29,7 +28,6 @@ pub const ID_QUIT: &str = "quit";
 pub enum TrayAction {
     Open,
     CopyUrl,
-    ToggleService,
     ToggleAutostart,
     Quit,
 }
@@ -79,18 +77,7 @@ impl TrayApp {
             false,
             None::<Accelerator>,
         );
-        let toggle = MenuItem::with_id(
-            ID_TOGGLE,
-            if running {
-                "停止服务"
-            } else {
-                "启动服务"
-            },
-            true,
-            None::<Accelerator>,
-        );
         let _ = menu.append(&status);
-        let _ = menu.append(&toggle);
         let _ = menu.append(&PredefinedMenuItem::separator());
 
         let autostart = CheckMenuItem::with_id(
@@ -138,7 +125,6 @@ impl TrayApp {
         match id {
             ID_OPEN => self.push(TrayAction::Open),
             ID_COPY => self.push(TrayAction::CopyUrl),
-            ID_TOGGLE => self.push(TrayAction::ToggleService),
             ID_AUTOSTART => self.push(TrayAction::ToggleAutostart),
             ID_QUIT => {
                 self.push(TrayAction::Quit);
