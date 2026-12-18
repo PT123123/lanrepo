@@ -1,0 +1,4 @@
+# 静态链接 MSVC C 运行时：产物不再依赖 VCRUNTIME140.dll / ucrt 的 api-set，
+# 只依赖 Windows 自带的系统 DLL，真正做到单文件无额外运行库。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
