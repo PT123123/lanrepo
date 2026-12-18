@@ -90,19 +90,29 @@ component IconCopy inherits Rectangle {
     }
 }
 
+// 设置：三条滑杆，比小齿轮在 14px 下更清楚
 component IconGear inherits Rectangle {
     in property <color> tint: Palette.dim;
     width: 14px; height: 14px; background: transparent;
 
-    Rectangle { x: 6px; y: 0px; width: 2px; height: 3px; border-radius: 1px; background: root.tint; }
-    Rectangle { x: 6px; y: 11px; width: 2px; height: 3px; border-radius: 1px; background: root.tint; }
-    Rectangle { x: 0px; y: 6px; width: 3px; height: 2px; border-radius: 1px; background: root.tint; }
-    Rectangle { x: 11px; y: 6px; width: 3px; height: 2px; border-radius: 1px; background: root.tint; }
+    Rectangle { x: 0px; y: 2.6px; width: 14px; height: 1.4px; border-radius: 0.7px; background: root.tint; }
+    Rectangle { x: 0px; y: 6.3px; width: 14px; height: 1.4px; border-radius: 0.7px; background: root.tint; }
+    Rectangle { x: 0px; y: 10px; width: 14px; height: 1.4px; border-radius: 0.7px; background: root.tint; }
     Rectangle {
-        x: 2px; y: 2px; width: 10px; height: 10px;
-        border-radius: 5px; border-width: 1.5px; border-color: root.tint; background: transparent;
+        x: 2.8px; y: 1.1px; width: 4.4px; height: 4.4px;
+        border-radius: 2.2px; background: Palette.card;
+        border-width: 1.3px; border-color: root.tint;
     }
-    Rectangle { x: 5.7px; y: 5.7px; width: 2.6px; height: 2.6px; border-radius: 1.3px; background: root.tint; }
+    Rectangle {
+        x: 8.2px; y: 4.8px; width: 4.4px; height: 4.4px;
+        border-radius: 2.2px; background: Palette.card;
+        border-width: 1.3px; border-color: root.tint;
+    }
+    Rectangle {
+        x: 5px; y: 8.5px; width: 4.4px; height: 4.4px;
+        border-radius: 2.2px; background: Palette.card;
+        border-width: 1.3px; border-color: root.tint;
+    }
 }
 
 component IconRefresh inherits Rectangle {
@@ -111,13 +121,13 @@ component IconRefresh inherits Rectangle {
 
     Path {
         width: 14px; height: 14px;
-        commands: "M 12 7 A 5 5 0 1 1 9.5 2.9";
-        stroke: root.tint; stroke-width: 1.6px; fill: transparent;
+        commands: "M 7 12 C 4.24 12 2 9.76 2 7 C 2 4.24 4.24 2 7 2 C 9.76 2 12 4.24 12 7";
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
     }
     Path {
         width: 14px; height: 14px;
-        commands: "M 9 0.4 L 13.4 3.8 L 9 7.1 Z";
-        fill: root.tint;
+        commands: "M 9.7 6.9 L 12 9.2 L 14.3 6.9";
+        stroke: root.tint; stroke-width: 1.5px; fill: transparent;
     }
 }
 
@@ -265,6 +275,7 @@ component IconButton inherits Rectangle {
         padding-right: 11px;
         spacing: 6px;
         alignment: center;
+        cross-axis-alignment: center;
 
         Icon {
             kind: root.icon-kind;
@@ -372,12 +383,11 @@ component StartButton inherits Rectangle {
     HorizontalLayout {
         spacing: 5px;
         alignment: center;
+        cross-axis-alignment: center;
 
         Icon {
             kind: 5;
             tint: #ffffff;
-            width: 12px;
-            height: 12px;
         }
 
         Text {
@@ -450,6 +460,7 @@ component DeskRowItem inherits Rectangle {
         padding-right: 10px;
         spacing: 12px;
         alignment: LayoutAlignment.stretch;
+        cross-axis-alignment: center;
 
         IconTile {
             tile: 44px;
@@ -466,6 +477,7 @@ component DeskRowItem inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 alignment: LayoutAlignment.start;
+                cross-axis-alignment: center;
 
                 Text {
                     text: root.data.name;
@@ -499,6 +511,7 @@ component DeskRowItem inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 alignment: LayoutAlignment.start;
+                cross-axis-alignment: center;
 
                 Rectangle {
                     width: 6px;
@@ -512,7 +525,11 @@ component DeskRowItem inherits Rectangle {
                 Text {
                     text: root.data.running
                         ? (root.data.pid != "" ? "运行中  ·  PID " + root.data.pid : "运行中")
-                        : root.data.kind == 0 ? "未运行" : root.data.status;
+                        : root.data.kind == 0
+                            ? "未运行"
+                            : root.data.kind == 1
+                                ? "未部署，没有可执行文件"
+                                : "目录里没有找到安装记录";
                     color: root.data.running ? Palette.ok : Palette.dim;
                     font-size: 11px;
                     vertical-alignment: center;
@@ -559,6 +576,7 @@ component PkgRowItem inherits Rectangle {
         padding-right: 10px;
         spacing: 12px;
         alignment: LayoutAlignment.stretch;
+        cross-axis-alignment: center;
 
         IconTile {
             tile: 44px;
@@ -577,6 +595,7 @@ component PkgRowItem inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 alignment: LayoutAlignment.start;
+                cross-axis-alignment: center;
 
                 Text {
                     text: root.data.name;
@@ -604,6 +623,7 @@ component PkgRowItem inherits Rectangle {
             HorizontalLayout {
                 spacing: 5px;
                 alignment: LayoutAlignment.start;
+                cross-axis-alignment: center;
 
                 Chip { label: root.data.size; }
                 if (root.data.arch != "") : Chip { label: root.data.arch; }
@@ -630,6 +650,7 @@ component InfoRow inherits Rectangle {
     HorizontalLayout {
         spacing: 10px;
         alignment: LayoutAlignment.stretch;
+        cross-axis-alignment: center;
 
         Text {
             text: root.label;
@@ -664,6 +685,7 @@ component InfoPathRow inherits Rectangle {
     HorizontalLayout {
         spacing: 8px;
         alignment: LayoutAlignment.stretch;
+        cross-axis-alignment: center;
 
         Text {
             text: root.label;
@@ -682,12 +704,12 @@ component InfoPathRow inherits Rectangle {
             overflow: elide;
         }
 
-        if (root.can-open) : SmallIconButton {
+        if (root.can-open && root.value != "") : SmallIconButton {
             icon-kind: 4;
             clicked => { root.open(); }
         }
 
-        SmallIconButton {
+        if (root.value != "") : SmallIconButton {
             icon-kind: 0;
             clicked => { root.copy(); }
         }
@@ -712,8 +734,8 @@ export component AppWindow inherits Window {
     default-font-family: "Microsoft YaHei UI";
     default-font-size: 13px;
 
-    // 列表两列等宽：总宽去掉左右 18*2 内边距、列间距 12、预留滚动条 8
-    property <length> cell-w: (root.width - 36px - 12px - 8px) / 2;
+    // 列表两列等宽：总宽去掉左右 18*2 内边距和列间距 12
+    property <length> cell-w: (root.width - 36px - 12px) / 2;
 
     // 0 = 电脑端应用（首页）, 1 = 手机端应用
     in-out property <int> tab: 0;
@@ -759,10 +781,11 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 x: 18px;
                 y: 0;
-                width: parent.width - 400px;
+                width: parent.width - 478px;
                 height: parent.height;
                 spacing: 12px;
                 alignment: LayoutAlignment.start;
+                cross-axis-alignment: center;
 
                 Rectangle {
                     width: 36px;
@@ -809,6 +832,7 @@ export component AppWindow inherits Window {
                     width: parent.width;
                     spacing: 8px;
                     alignment: LayoutAlignment.end;
+                    cross-axis-alignment: center;
 
                     if (root.lan-url != "") : IconButton {
                         label: "复制地址";
@@ -842,6 +866,7 @@ export component AppWindow inherits Window {
                             padding-right: 11px;
                             spacing: 6px;
                             alignment: center;
+                            cross-axis-alignment: center;
 
                             Rectangle {
                                 width: 6px;
@@ -875,6 +900,7 @@ export component AppWindow inherits Window {
                 padding-right: 18px;
                 spacing: 12px;
                 alignment: LayoutAlignment.stretch;
+                cross-axis-alignment: center;
 
                 Rectangle {
                     width: 320px;
@@ -897,6 +923,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 alignment: center;
+                                cross-axis-alignment: center;
 
                                 Icon {
                                     kind: 6;
@@ -933,6 +960,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 6px;
                                 alignment: center;
+                                cross-axis-alignment: center;
 
                                 Icon {
                                     kind: 7;
@@ -1142,6 +1170,7 @@ export component AppWindow inherits Window {
                         height: 32px;
                         spacing: 8px;
                         alignment: LayoutAlignment.start;
+                        cross-axis-alignment: center;
 
                         IconButton {
                             label: "返回";
@@ -1169,6 +1198,7 @@ export component AppWindow inherits Window {
                             padding: 20px;
                             spacing: 18px;
                             alignment: LayoutAlignment.stretch;
+                            cross-axis-alignment: center;
 
                             IconTile {
                                 tile: 88px;
@@ -1185,6 +1215,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: LayoutAlignment.start;
+                                    cross-axis-alignment: center;
 
                                     Text {
                                         text: root.detail-desk.name;
@@ -1231,6 +1262,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: LayoutAlignment.start;
+                                    cross-axis-alignment: center;
 
                                     if (root.detail-desk.can-start && !root.detail-desk.running) : IconButton {
                                         label: "启动";
@@ -1355,6 +1387,7 @@ export component AppWindow inherits Window {
                         height: 32px;
                         spacing: 8px;
                         alignment: LayoutAlignment.start;
+                        cross-axis-alignment: center;
 
                         IconButton {
                             label: "返回";
@@ -1382,6 +1415,7 @@ export component AppWindow inherits Window {
                             padding: 20px;
                             spacing: 18px;
                             alignment: LayoutAlignment.stretch;
+                            cross-axis-alignment: center;
 
                             IconTile {
                                 tile: 88px;
@@ -1400,6 +1434,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: LayoutAlignment.start;
+                                    cross-axis-alignment: center;
 
                                     Text {
                                         text: root.detail-pkg.name;
@@ -1431,6 +1466,7 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     alignment: LayoutAlignment.start;
+                                    cross-axis-alignment: center;
 
                                     IconButton {
                                         label: "定位 APK";
@@ -1520,7 +1556,7 @@ export component AppWindow inherits Window {
                 x: parent.width - 356px;
                 y: 6px;
                 width: 336px;
-                height: 214px;
+                height: 176px;
                 border-radius: 12px;
                 background: #1b202b;
                 border-width: 1px;
@@ -1535,6 +1571,7 @@ export component AppWindow inherits Window {
                         height: 30px;
                         spacing: 10px;
                         alignment: LayoutAlignment.stretch;
+                        cross-axis-alignment: center;
 
                         VerticalLayout {
                             spacing: 1px;
@@ -1572,6 +1609,7 @@ export component AppWindow inherits Window {
                         height: 28px;
                         spacing: 6px;
                         alignment: LayoutAlignment.stretch;
+                        cross-axis-alignment: center;
 
                         Text {
                             text: root.lan-url == "" ? "没有检测到局域网地址" : root.lan-url;
@@ -1592,6 +1630,7 @@ export component AppWindow inherits Window {
                         height: 28px;
                         spacing: 6px;
                         alignment: LayoutAlignment.stretch;
+                        cross-axis-alignment: center;
 
                         Text {
                             text: root.repo-root;
@@ -1629,6 +1668,7 @@ export component AppWindow inherits Window {
                 padding-left: 18px;
                 padding-right: 18px;
                 alignment: LayoutAlignment.stretch;
+                cross-axis-alignment: center;
 
                 Text {
                     text: "lanrepo " + root.version;

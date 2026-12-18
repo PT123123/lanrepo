@@ -1,6 +1,6 @@
 [package]
 name = "lanrepo"
-version = "0.3.9"
+version = "0.3.10"
 edition = "2021"
 description = "局域网 F-Droid 仓库的原生管理界面（Slint）+ Windows 托盘图标"
 license = "GPL-3.0"
