@@ -12,7 +12,9 @@ use mdns_sd::{ServiceDaemon, ServiceEvent};
 
 fn main() {
     let daemon = ServiceDaemon::new().expect("创建 ServiceDaemon 失败");
-    let rx = daemon.browse("_obtainapk._tcp.local.").expect("browse 失败");
+    let rx = daemon
+        .browse("_obtainapk._tcp.local.")
+        .expect("browse 失败");
 
     let mut found: HashMap<String, String> = HashMap::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
@@ -23,14 +25,22 @@ fn main() {
                 println!(
                     "发现服务：{}  ->  {}:{}",
                     info.get_fullname(),
-                    info.get_addresses().iter().next().map(|a| a.to_string()).unwrap_or_default(),
+                    info.get_addresses()
+                        .iter()
+                        .next()
+                        .map(|a| a.to_string())
+                        .unwrap_or_default(),
                     info.get_port()
                 );
                 found.insert(
                     info.get_fullname().to_string(),
                     format!(
                         "{}:{}",
-                        info.get_addresses().iter().next().map(|a| a.to_string()).unwrap_or_default(),
+                        info.get_addresses()
+                            .iter()
+                            .next()
+                            .map(|a| a.to_string())
+                            .unwrap_or_default(),
                         info.get_port()
                     ),
                 );

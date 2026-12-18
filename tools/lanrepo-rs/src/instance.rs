@@ -65,6 +65,51 @@ pub fn acquire_single_instance() -> bool {
     }
 }
 
+/// 界面窗口的互斥体（和托盘的互斥体分开）：同一个人只允许开一个窗口。
+const WINDOW_MUTEX_UTF16: &[u16] = &[
+    b'L' as u16,
+    b'o' as u16,
+    b'c' as u16,
+    b'a' as u16,
+    b'l' as u16,
+    b'\\' as u16,
+    b'l' as u16,
+    b'a' as u16,
+    b'n' as u16,
+    b'r' as u16,
+    b'e' as u16,
+    b'p' as u16,
+    b'o' as u16,
+    b'-' as u16,
+    b'w' as u16,
+    b'i' as u16,
+    b'n' as u16,
+    b'd' as u16,
+    b'o' as u16,
+    b'w' as u16,
+    0,
+];
+
+/// 抢窗口互斥体。抢到了就由本次进程负责画窗口，退出时自动释放。
+pub fn acquire_window_instance() -> bool {
+    unsafe {
+        let handle = CreateMutexW(
+            None,
+            false,
+            windows::core::PCWSTR(WINDOW_MUTEX_UTF16.as_ptr()),
+        );
+        let Ok(handle) = handle else {
+            return true;
+        };
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(handle);
+            return false;
+        }
+        Box::leak(Box::new(handle));
+        true
+    }
+}
+
 /// 检查是不是已经有托盘实例在跑。
 pub fn tray_running() -> bool {
     unsafe {

@@ -14,9 +14,10 @@
 //!
 //! ```text
 //! lanrepo tray              起托盘图标 + HTTP 服务（常驻）
+//! lanrepo win               起原生管理界面（独立进程，关窗即退）
+//! lanrepo open              同 win（托盘菜单 / 命令行都走这里）
 //! lanrepo serve             只起 HTTP 服务（前台）
 //! lanrepo status            打印状态 JSON
-//! lanrepo open              用默认浏览器打开管理界面
 //! lanrepo autostart status  看开机自启状态
 //! lanrepo autostart enable  打开开机自启
 //! lanrepo autostart disable 关掉开机自启
@@ -29,6 +30,7 @@
 mod apkicon;
 mod autostart;
 mod config;
+mod desktop;
 mod firewall;
 mod icon;
 mod instance;
@@ -38,7 +40,8 @@ mod publish;
 mod repo;
 mod server;
 mod tray;
-mod web;
+mod ui;
+mod workshop;
 
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -107,11 +110,12 @@ fn run(args: &[String]) -> i32 {
         "tray" => cmd_tray(repo.as_deref()),
         "serve" | "ui" => cmd_serve(repo.as_deref()),
         "status" | "json" => cmd_status(repo.as_deref()),
-        "open" => cmd_open(),
+        "win" | "open" => cmd_win(repo.as_deref()),
         "autostart" => {
             let sub = args.get(1).map(|s| s.as_str()).unwrap_or("status");
             cmd_autostart(sub)
         }
+        "register" => cmd_register(args),
         "watchdog" => cmd_watchdog(),
         "icontest" => {
             // 调试用：lanrepo icontest <apk 路径>，打印图标提取结果
@@ -158,13 +162,19 @@ fn print_help() {
 
 用法：
   lanrepo tray [--repo <路径>]        起托盘图标 + HTTP 服务（常驻）
+  lanrepo win [--repo <路径>]         起原生管理界面（独立进程，关窗即退）
+  lanrepo open                        同 win
   lanrepo serve [--repo <路径>]       只起 HTTP 服务（前台）
   lanrepo status [--repo <路径>]      打印状态 JSON
-  lanrepo open                       用默认浏览器打开管理界面
   lanrepo autostart status|enable|disable|start
+  lanrepo register <id> [--name <名>] [--dir <安装目录>] [--exe <主程序>]
+                    [--source <源码目录>] [--output <产物路径>] [--version <版本>]
+                    [--git <仓库URL>] [--description <说明>] [--tags a,b]
+                    把一次 deploy 登记进电脑端软件目录
   lanrepo watchdog                    看门狗：托盘不在就拉回来
 
-默认端口 8080，可用 --port <端口> 指定。"
+register 优先调用本机服务的 /api/desktop/register；服务没起时直接写
+desktop/catalog.json（可用 --repo-root 指定仓库根）。脚本里不需要写 IP。"
     );
 }
 
@@ -232,20 +242,239 @@ fn cmd_status(repo: Option<&std::path::Path>) -> i32 {
     0
 }
 
-/// 用默认浏览器打开管理界面。
-fn cmd_open() -> i32 {
-    let url = format!("http://127.0.0.1:{}/", port_from_args());
-    let ok = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &url])
+/// 起原生管理界面窗口（Slint）。窗口关掉这个进程就退出，不留常驻内存。
+fn cmd_win(repo: Option<&std::path::Path>) -> i32 {
+    let root = config::resolve_repo_root(repo);
+    config::write_repo_root(&root);
+    ui::run(root, port_from_args())
+}
+
+/// 起一个独立的管理界面进程（托盘菜单和 `lanrepo open` 都走这里）。
+fn spawn_ui(port: u16) -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    std::process::Command::new(exe)
+        .arg("win")
+        .arg("--port")
+        .arg(port.to_string())
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn()
-        .is_ok();
-    if ok {
-        println!("已在浏览器打开 {url}");
-        0
+        .is_ok()
+}
+
+/// 把一次 deploy 的部署信息登记到电脑端软件目录。
+///
+/// 服务在跑就走本机 HTTP API（唯一正路）；没起就退回直接改 catalog.json —— 这样
+/// `just deploy` 不会因为托盘没开而静默失败。项目脚本里只需要一行命令，
+/// 不需要知道仓库在哪、服务在哪个端口。
+fn cmd_register(args: &[String]) -> i32 {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let mut id = String::new();
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut tags: Vec<String> = Vec::new();
+    let mut git = String::new();
+    let mut dir = String::new();
+    let mut exe = String::new();
+    let mut source = String::new();
+    let mut outputs: Vec<String> = Vec::new();
+    let mut version = String::new();
+    let mut repo_root: Option<std::path::PathBuf> = None;
+    let mut direct = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        let mut take = |key: &str| -> Option<String> {
+            if arg == key {
+                i += 1;
+                args.get(i).cloned()
+            } else {
+                let prefix = format!("{key}=");
+                arg.strip_prefix(prefix.as_str()).map(str::to_string)
+            }
+        };
+        match arg {
+            "--name" | "--description" | "--git" | "--dir" | "--exe" | "--source" | "--version"
+            | "--repo-root" => {
+                let value = take(arg).unwrap_or_default();
+                match arg {
+                    "--name" => name = value,
+                    "--description" => description = value,
+                    "--git" => git = value,
+                    "--dir" => dir = value,
+                    "--exe" => exe = value,
+                    "--source" => source = value,
+                    "--version" => version = value,
+                    "--repo-root" => repo_root = Some(std::path::PathBuf::from(value)),
+                    _ => {}
+                }
+            }
+            "--tags" => {
+                if let Some(value) = take(arg) {
+                    tags = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                }
+            }
+            "--output" => {
+                if let Some(value) = take(arg) {
+                    outputs.push(value);
+                }
+            }
+            "--direct" => direct = true,
+            _ => {
+                if id.is_empty() && !arg.starts_with('-') {
+                    id = arg.to_string();
+                } else {
+                    eprintln!("未知参数：{arg}");
+                    return 2;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if id.is_empty() {
+        eprintln!(
+            "用法：lanrepo register <id> [--name <名>] [--dir <安装目录>] [--exe <主程序>] ..."
+        );
+        return 2;
+    }
+
+    // --exe 给绝对路径而没给 --dir 时，目录从 exe 反推出来。
+    let exe_path = std::path::Path::new(&exe);
+    let exe_is_absolute = exe_path.is_absolute() || exe.contains('\\') || exe.contains('/');
+    if dir.is_empty() && exe_is_absolute {
+        if let Some(parent) = exe_path.parent() {
+            dir = parent.to_string_lossy().to_string();
+        }
+    }
+    let mut main_exe = if exe_is_absolute {
+        exe_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&exe)
+            .to_string()
     } else {
-        eprintln!("打不开浏览器，手动访问 {url}");
-        1
+        exe.clone()
+    };
+    let deployed_exe = if exe_is_absolute {
+        exe.clone()
+    } else if !dir.is_empty() && !main_exe.is_empty() {
+        std::path::Path::new(&dir)
+            .join(&main_exe)
+            .to_string_lossy()
+            .to_string()
+    } else {
+        String::new()
+    };
+    if main_exe.is_empty() && !deployed_exe.is_empty() {
+        main_exe = std::path::Path::new(&deployed_exe)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+    }
+
+    let mut install = serde_json::Map::new();
+    if !dir.is_empty() {
+        install.insert("dir".into(), serde_json::Value::String(dir));
+    }
+    if !main_exe.is_empty() {
+        install.insert("mainExe".into(), serde_json::Value::String(main_exe));
+    }
+    let payload = serde_json::json!({
+        "id": id,
+        "name": name,
+        "description": description,
+        "tags": tags,
+        "repo": git,
+        "install": if install.is_empty() { serde_json::Value::Null } else { serde_json::Value::Object(install) },
+        "source": source,
+        "outputs": outputs,
+        "version": version,
+        "deployedExe": deployed_exe,
+    });
+    let body = serde_json::to_vec(&payload).unwrap_or_default();
+
+    if !direct {
+        let port = port_from_args();
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(mut stream) => {
+                let head = format!(
+                    "POST /api/desktop/register HTTP/1.1\r\n\
+                     Host: 127.0.0.1:{port}\r\n\
+                     Content-Type: application/json; charset=utf-8\r\n\
+                     Content-Length: {}\r\n\
+                     Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let sent = stream
+                    .write_all(head.as_bytes())
+                    .and_then(|_| stream.write_all(&body));
+                if let Ok(()) = sent {
+                    let mut response = String::new();
+                    let _ = stream.read_to_string(&mut response);
+                    let status = response
+                        .split_whitespace()
+                        .nth(1)
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(0);
+                    let json_part = response
+                        .split_once("\r\n\r\n")
+                        .map(|(_, b)| b)
+                        .unwrap_or("");
+                    if (200..300).contains(&status) {
+                        println!("{}", pretty_or_raw(json_part));
+                        return 0;
+                    }
+                    // 服务在跑但是旧版本（没有这个接口）时也走兜底，别让 deploy 失败。
+                    eprintln!(
+                        "服务返回 HTTP {status}，改用直接写 catalog：{}",
+                        pretty_or_raw(json_part)
+                    );
+                } else {
+                    eprintln!("请求发不出去，改用直接写 catalog。");
+                }
+            }
+            Err(_) => eprintln!("本机服务没在跑（127.0.0.1:{port}），改用直接写 catalog。"),
+        }
+    }
+
+    let root = config::resolve_repo_root(repo_root.as_deref());
+    let payload: crate::desktop::RegisterPayload = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(error) => {
+            eprintln!("构造登记信息失败：{error}");
+            return 1;
+        }
+    };
+    match crate::desktop::register(&root, payload) {
+        Ok(value) => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            );
+            0
+        }
+        Err(error) => {
+            eprintln!("登记失败：{error}");
+            1
+        }
+    }
+}
+
+fn pretty_or_raw(raw: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(value) => serde_json::to_string_pretty(&value).unwrap_or_else(|_| raw.to_string()),
+        Err(_) => raw.to_string(),
     }
 }
 
@@ -254,7 +483,14 @@ fn cmd_autostart(sub: &str) -> i32 {
         "enable" => {
             let ok = autostart::set_autostart(true);
             let _ = config::write_settings(&config::Settings { autostart: true });
-            println!("{}", if ok { "开机自启已打开" } else { "开机自启打开失败" });
+            println!(
+                "{}",
+                if ok {
+                    "开机自启已打开"
+                } else {
+                    "开机自启打开失败"
+                }
+            );
             if ok {
                 0
             } else {
@@ -266,7 +502,11 @@ fn cmd_autostart(sub: &str) -> i32 {
             let _ = config::write_settings(&config::Settings { autostart: false });
             println!(
                 "{}",
-                if ok { "开机自启已关闭" } else { "开机自启关闭失败" }
+                if ok {
+                    "开机自启已关闭"
+                } else {
+                    "开机自启关闭失败"
+                }
             );
             if ok {
                 0
@@ -286,7 +526,14 @@ fn cmd_autostart(sub: &str) -> i32 {
         "status" | _ => {
             let state = autostart::task_state(config::TASK_NAME);
             let watchdog = autostart::task_state(config::WATCHDOG_TASK_NAME);
-            println!("开机自启：{}", if autostart::autostart_enabled() { "已开启" } else { "已关闭" });
+            println!(
+                "开机自启：{}",
+                if autostart::autostart_enabled() {
+                    "已开启"
+                } else {
+                    "已关闭"
+                }
+            );
             println!("主任务 {}：{:?}", config::TASK_NAME, state);
             println!("看门狗 {}：{:?}", config::WATCHDOG_TASK_NAME, watchdog);
             0
@@ -373,11 +620,9 @@ fn run_message_loop(app: Arc<TrayApp>) -> i32 {
 }
 
 fn open_ui(service: &Arc<RepoService>) {
-    let url = format!("http://127.0.0.1:{}/", service.port);
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &url])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .spawn();
+    if !spawn_ui(service.port) {
+        eprintln!("起不来管理界面进程");
+    }
 }
 
 fn copy_lan_url(service: &Arc<RepoService>) {
@@ -395,7 +640,7 @@ fn copy_lan_url(service: &Arc<RepoService>) {
 ///
 /// 本进程是 GUI 子系统，控制台子进程不再有现成控制台可继承，
 /// 不加 CREATE_NO_WINDOW 的话每次复制都会闪一个黑框。
-fn copy_to_clipboard(text: &str) -> bool {
+pub(crate) fn copy_to_clipboard(text: &str) -> bool {
     use std::io::Write;
     let mut child = match std::process::Command::new("clip")
         .stdin(std::process::Stdio::piped())
@@ -406,10 +651,7 @@ fn copy_to_clipboard(text: &str) -> bool {
         Err(_) => return false,
     };
     if let Some(mut stdin) = child.stdin.take() {
-        let mut utf16: Vec<u8> = text
-            .encode_utf16()
-            .flat_map(|c| c.to_le_bytes())
-            .collect();
+        let mut utf16: Vec<u8> = text.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
         utf16.extend_from_slice(&[0, 0]);
         let _ = stdin.write_all(&utf16);
     }

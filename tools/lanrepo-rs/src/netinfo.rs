@@ -12,8 +12,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use windows::Win32::NetworkManagement::IpHelper::{
-    GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-    GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+    IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::NetworkManagement::Ndis::IF_OPER_STATUS;
 use windows::Win32::Networking::WinSock::{AF_UNSPEC, SOCKADDR_IN};
@@ -130,13 +130,7 @@ fn list_adapters() -> Option<Vec<AdapterInfo>> {
         let mut buffer: Vec<u8> = vec![0u8; size as usize];
 
         // 第一次调用只为拿需要的缓冲区大小（返回 ERROR_BUFFER_OVERFLOW）。
-        let _ = GetAdaptersAddresses(
-            AF_UNSPEC.0 as u32,
-            flags,
-            None,
-            None,
-            &mut size,
-        );
+        let _ = GetAdaptersAddresses(AF_UNSPEC.0 as u32, flags, None, None, &mut size);
         if size == 0 {
             return None;
         }

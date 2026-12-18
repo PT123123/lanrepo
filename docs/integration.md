@@ -73,7 +73,7 @@ lanpub add build/app/outputs/flutter-apk/app-release.apk
 日常推荐用托盘图标常驻（仓库那台电脑上跑一次就行）：
 
 ```sh
-just tray                # 托盘图标 + 服务：浏览器界面、拖 APK 入仓、启停服务
+just tray                # 托盘图标 + 服务：点托盘开原生界面（总览 / 手机端 / 电脑端）、启停服务
 ```
 
 托盘里可以随时启停服务，手机端该连哪个地址不会变 —— 索引路径

@@ -8,9 +8,11 @@
 
 ```
 lanrepo/
-├── docs/integration.md      给各项目看的接入说明（契约 + 一行命令 + 排错）
+├── docs/integration.md      给各项目看的 APK 发布接入说明（契约 + 一行命令 + 排错）
+├── docs/desktop-registry.md 给各桌面项目看的 deploy 登记接入说明（电脑端 registry）
+├── desktop/catalog.json     电脑端软件目录（安装目录 / exe / 源码 / 构建产物）
 ├── tools/lanpub/            lanpub CLI：装在 PATH 上的发布入口
-├── tools/lanrepo-rs/        lanrepo：Rust 单文件（浏览器管理界面 + 托盘图标 + mDNS）
+├── tools/lanrepo-rs/        lanrepo：Rust 单文件（Slint 原生界面 + 托盘图标 + mDNS）
 ├── tools/apksigner-shim/    apksigner.exe 垫片（见坑 1）
 ├── scripts/lan-repo.ps1     实现：收包 + 建密钥 + 跑 fdroid update
 ├── scripts/serve.ps1        实现：起静态服务（有 lanrepo 就用它，否则退回 caddy）
@@ -28,8 +30,13 @@ lanrepo/
 uv tool install <lanrepo 目录>/tools/lanpub   # 把发布命令装进 ~/.local/bin（已在 PATH）
 lanpub config <lanrepo 目录>                  # 记下仓库根，之后任何目录都能直接敲 lanpub
 lanpub init                                   # 建仓库密钥、写 config.yml、装 fdroidserver
+```
 
-cargo install --path <lanrepo 目录>/tools/lanrepo-rs   # 浏览器界面 + 托盘图标（可选，但推荐）
+`lanrepo` 本体（原生界面 + 托盘）装到 `C:\workshop\lanrepo-<版本>\lanrepo.exe`，
+和本机其它应用同一套约定（版本化目录、exe 内嵌版本 == 目录名）。在仓库根跑：
+
+```sh
+just install     # cargo build --release → 拷进 C:\workshop\lanrepo-<版本> → 维护用户 PATH
 ```
 
 ## 日常
@@ -53,13 +60,24 @@ just tray                          # 托盘图标 + 服务（常驻后台，推�
 和仓库现有内容比对后给结论（`递增`/`新包`/`重复`/`撞车`），`撞车` 直接拒绝，避免把仓库
 投成 fdroid 报 duplicate 的半坏状态。
 
-## 浏览器管理界面 + 托盘图标
+## 原生管理界面 + 托盘图标
 
 `lanrepo` 是这个仓库的管理前端：**一个 HTTP 服务同时干两活** —— 把 `repo/` 开放给手机
-（F-Droid 索引 + APK 下载，带 Range 支持），同时在 `/` 上给出浏览器管理界面。
+（F-Droid 索引 + APK 下载，带 Range 支持），再加一个**原生桌面窗口**管仓库。
 
-它是一个 **Rust 写的单文件程序**（`lanrepo.exe`，约 770 KB），没有 Python 运行时，
-常驻内存十几 MB。mDNS 广播、计划任务、网卡枚举全是原生 API 实现，
+界面是 **Slint 写的原生窗口**，没有 webview、没有 JS、没有 HTML 资源：
+`ui/app.slint` 在编译期被 slint-build 编成 Rust，运行时只靠 winit + 软件渲染器
+（不带 OpenGL / 不开 GPU 进程）。窗口是**用完即走**的独立进程：
+
+- 常驻的只有托盘那一个进程，界面没打开时它不占窗口和渲染相关的内存；
+- 托盘点「打开管理界面」→ 起一个 `lanrepo win` 子进程画窗口；
+- 关掉窗口进程就退出，内存全还给系统；
+- 同一个窗口只允许开一个（命名互斥体），重复点托盘不会叠出一堆窗口。
+
+它是一个 **Rust 写的单文件程序**（`lanrepo.exe`，约 8 MB —— 界面用 Slint 静态编进去，
+磁盘上大一点，换来运行时不需要 webview / JS 引擎），没有 Python 运行时，
+常驻（只有托盘、窗口没开）内存约 10 MB，开窗口时约 30 MB，关窗立刻回收。
+mDNS 广播、计划任务、网卡枚举全是原生 API 实现，
 不额外拉起 `pythonw` 或 `powershell.exe` 子进程。
 
 **没有控制台黑框**：编译成 GUI 子系统，计划任务登录拉起、看门狗每 5 分钟
@@ -74,37 +92,84 @@ just tray                          # 托盘图标 + 服务（常驻后台，推�
 raw RGBA，`build.rs` 经 winresource 嵌入。
 
 ```sh
-cargo install --path <lanrepo 目录>/tools/lanrepo-rs
+just install          # 构建并装到 C:\workshop\lanrepo-<版本>，维护 PATH
 
 lanrepo tray          # 托盘图标 + 服务（常驻，推荐）
 lanrepo serve         # 只起服务，前台跑（Ctrl+C 停）
 lanrepo status        # 命令行看一眼仓库状态
-lanrepo open          # 用默认浏览器打开管理界面
-lanrepo autostart status|enable|disable|start   # 管理开机自启的 Windows 计划任务
+lanrepo win           # 起原生管理界面（独立进程，关窗即退；open 是它的别名）
+lanrepo autostart status|enable|disable|start   # 管理开机自启（计划任务）
 ```
+
+`lanrepo` 命令之所以还能直接敲，是因为 `just install` 把
+`C:\workshop\lanrepo-<版本>` 写进了用户 PATH；仓库里的 `just tray / ui / status-ui`
+不依赖 PATH，它们用 `scripts/lanrepo-exe.ps1` 解析版本号最高的那份。
 
 或者用别名：`just tray` / `just lan tray`（父目录的 `just tray` 也一样）。
 
 ### 界面里能干什么
 
-- **看状态**：应用数、构建数、仓库体积、索引更新时间、局域网地址（一键复制）。
-- **拖 APK 进去入仓**：拖到上传区就走完整流程（aapt 预检 → 收包 → 重建索引），
-  出结论 `递增` / `新包` / `重复` / `撞车`，不用切终端。
-- **看应用列表**：响应式多列卡片（手机 1 列 → 宽屏 3-4 列），带搜索框，
-  每个应用都有真图标、名称、包名、versionName/versionCode、体积、历史版本逐个下。
-  顶栏 logo 和浏览器标签页图标就是应用自己的袋形图标。
-- **地址不用背**：界面直接给出「手机端填这个地址」，旁边还有本机地址。
-- **设置区**：管理界面里有个「设置」卡片，带**开机自启**开关（默认打开），
-  开关直接改 Windows 计划任务 `ObtainAPK-LanRepo`，和托盘菜单里的「开机自启」
-  是同一个东西，两边状态同步。
+- **总览**：服务状态、手机端要填的局域网地址（一键复制）、自动发现提示、
+  应用数 / 构建数 / 仓库体积 / 索引更新时间。
+- **手机端 / 电脑端分成两个标签页**：顶部胶囊切换，各自带搜索框和计数，
+  切到哪一页只看哪一页。
+- **手机端应用**：每个应用一张卡片，首字母色块（按包名取色，不解码图片，
+  打开秒出）、名称、包名、versionName、体积、架构、历史版本数，
+  点「定位 APK」在资源管理器里选中对应 APK。
+- **电脑端应用**：`desktop/catalog.json` 里维护的桌面项目。
+  每张卡显示**最后一份安装目录**（`C:\workshop` 的版本化目录自动取版本号最大的）、
+  **主可执行文件**、包名、说明、**运行状态（含 PID）**、**开机启动项**；
+  路径可复制、本机点「定位」会在资源管理器里选中该文件或打开该目录。
+  没部署过的项目标「仅源码」，不会假装有安装目录。
+  **运行状态和开机启动项是实时的**：按 exe 完整路径匹配进程，
+  并扫计划任务 / 注册表 Run 键 / 启动文件夹，命中哪个列哪个；
+  界面开着时每 10 秒重扫一次，别人在别处关掉了也能看到变化。
+  没在跑的软件右侧有**「启动」**按钮，一键拉起主程序（已在跑时显示「运行中」），
+  标签页上还会挂个「N 在跑」。
+  各桌面项目在 `just deploy` 末尾跑一行 `lanrepo register ...` 就能把自己的部署信息
+  登记进来，详见 **[docs/desktop-registry.md](docs/desktop-registry.md)**。
+- **设置区**：**开机自启**开关（默认打开），直接改 Windows 计划任务
+  `ObtainAPK-LanRepo`，和托盘菜单里的「开机自启」是同一个东西，两边状态同步。
   计划任务由系统托管：托盘意外崩了会被自动拉起，也不会因为关掉终端就消失。
   手动管理用 `lanrepo autostart status|enable|disable|start`。
+
+### 电脑端软件目录
+
+`desktop/catalog.json` 是运行时读的，不编进 exe：改完重开界面就生效，不用重新构建。
+条目长这样：
+
+```json
+{
+  "id": "tmop",
+  "name": "TMOP",
+  "description": "Windows 系统监视器，中文界面，Rust + Slint。",
+  "tags": ["系统工具", "Rust", "Slint"],
+  "repo": "https://github.com/PT123123/tmop",
+  "install": {
+    "root": "C:\\workshop",
+    "prefix": "tmop",
+    "mainExe": "TMOP-windows-x64.exe"
+  },
+  "source": "%USERPROFILE%\\Desktop\\project\\tmop",
+  "outputs": ["target\\release\\tmop.exe"]
+}
+```
+
+- `install.root` + `install.prefix`：在 workshop 下找 `<prefix>-<版本>`，取版本号最大的一份；
+  目录名里的版本会显示在卡片上，`mainExe` 支持 `{version}` 占位
+  （例如 `flowtary-{version}.exe`、`quire-gpui-{version}.exe`）。
+- 固定安装目录用 `install.dir`，例如 anki-qt 的 `%LOCALAPPDATA%\\Programs\\anki-qt`。
+- `source` 是源码目录；`outputs` 是相对源码的构建产物路径，只显示真实存在的文件。
+- 支持 `%USERPROFILE%`、`%LOCALAPPDATA%` 环境变量；`mainExe` 找不到时不会乱猜主程序。
+
+接口是 `GET /api/desktop`；界面是本机进程直接读这些数据，
+「定位」「启动」「开机自启」也都在本机进程里做，不走 HTTP。
 
 ### 托盘图标
 
 | 菜单项 | 作用 |
 |---|---|
-| 打开管理界面 | 用默认浏览器打开 `http://127.0.0.1:8080/` |
+| 打开管理界面 | 起一个 `lanrepo win` 进程画原生窗口，关窗即退（不开浏览器） |
 | 复制局域网地址 | 复制手机端要填的那个地址 |
 | 启动 / 停止服务 | 服务就在这个进程的一个线程里，停了端口立刻释放 |
 | 开机自启 | 注册成 Windows 计划任务 `ObtainAPK-LanRepo`（登录时触发，由系统托管，意外退出会被拉回来） |
@@ -117,16 +182,16 @@ lanrepo autostart status|enable|disable|start   # 管理开机自启的 Windows 
 - **手机端完全不受影响**：`/index-v2.json`、`/index.xml`、`/<包名>_<vcode>.apk` 的路径
   和 caddy 时代一模一样，mDNS 广播（`_obtainapk._tcp.local`）也照旧在发，
   换成这个服务后手机不用重新配。
-- **上传只接受本机请求**：局域网其它设备只能下载，不能往仓库里塞东西。
+- **管理界面不再经过浏览器**：`/` 和 `/static/*` 已经下线，局域网里只有仓库文件可下载，
+  管理界面是本机托盘起的原生窗口（`lanrepo win`）。
 - **明文 HTTP、无鉴权**，和 caddy 时代一样，只适合内网。
 - `lanrepo serve` 和旧的 `just lan serve`（caddy）共用 8080 端口，只能起一个；
   `scripts/serve.ps1` 现在优先用 `lanrepo`，没装才退回 caddy。
-- **应用图标是真的**：fdroidserver 对 R8 资源混淆过的包（Flutter release 常态）
-  提不出图标，lanrepo 自己兜底：解析二进制 manifest 拿图标资源 ID，查
-  resources.arsc 解析成真实文件路径，从 APK 里掏出图标——位图直接透传，
-  自适应图标在服务端合成（背景色 + 前景缩到 96px 出 PNG），矢量 drawable
-  转成 SVG 交给浏览器渲染。结果缓存在 `icons-cache/`（懒提取，界面拉到才提），
-  实在提不出来的才用首字母徽章。
+- **应用图标解析还在**（`src/apkicon.rs`）：fdroidserver 对 R8 资源混淆过的包
+  （Flutter release 常态）提不出图标，lanrepo 自己能兜底：解析二进制 manifest 拿图标
+  资源 ID，查 resources.arsc 解析成真实文件路径，从 APK 里掏出图标。
+  命令行 `lanrepo icontest <apk>` 可以直接验证解析结果；
+  管理界面为了「打开秒出、不占内存」用首字母色块，不做图片解码。
 
 
 ## 三个 Windows 专属的坑

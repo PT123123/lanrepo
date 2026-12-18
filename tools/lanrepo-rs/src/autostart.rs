@@ -22,10 +22,9 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::TaskScheduler::{
-    IExecAction, ITaskService, TASK_ACTION_EXEC,
-    TASK_ACTION_TYPE, TASK_CREATE_OR_UPDATE, TASK_INSTANCES_IGNORE_NEW,
-    TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_LUA, TASK_TRIGGER_DAILY, TASK_TRIGGER_LOGON,
-    TASK_TRIGGER_TYPE2,
+    IExecAction, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_CREATE_OR_UPDATE,
+    TASK_INSTANCES_IGNORE_NEW, TASK_LOGON_INTERACTIVE_TOKEN, TASK_RUNLEVEL_LUA, TASK_TRIGGER_DAILY,
+    TASK_TRIGGER_LOGON, TASK_TRIGGER_TYPE2,
 };
 use windows::Win32::System::Variant::VARIANT;
 
@@ -80,12 +79,10 @@ fn com() -> Option<ITaskService> {
     }
 }
 
-fn task_folder(service: &ITaskService) -> Option<windows::Win32::System::TaskScheduler::ITaskFolder> {
-    unsafe {
-        service
-            .GetFolder(&windows::core::BSTR::from("\\"))
-            .ok()
-    }
+fn task_folder(
+    service: &ITaskService,
+) -> Option<windows::Win32::System::TaskScheduler::ITaskFolder> {
+    unsafe { service.GetFolder(&windows::core::BSTR::from("\\")).ok() }
 }
 
 /// 任务当前状态。
@@ -152,7 +149,9 @@ fn delete_task(name: &str) -> bool {
         return false;
     };
     unsafe {
-        folder.DeleteTask(&windows::core::BSTR::from(name), 0).is_ok()
+        folder
+            .DeleteTask(&windows::core::BSTR::from(name), 0)
+            .is_ok()
     }
 }
 
@@ -184,7 +183,8 @@ fn register_main_task() -> bool {
         // 登录触发器必须带上「在哪个用户登录时触发」。
         // 少了这一步，Task Scheduler 建不出对应的 ACL，
         // RegisterTaskDefinition 会直接返回 0x80070005（拒绝访问）。
-        if let Ok(logon_trigger) = logon.cast::<windows::Win32::System::TaskScheduler::ILogonTrigger>()
+        if let Ok(logon_trigger) =
+            logon.cast::<windows::Win32::System::TaskScheduler::ILogonTrigger>()
         {
             if let Some(user) = current_user_name() {
                 let _ = logon_trigger.SetUserId(&windows::core::BSTR::from(user));
@@ -217,9 +217,9 @@ fn register_main_task() -> bool {
             eprintln!("[autostart] SetArguments 失败：{e}");
             return false;
         }
-        let _ = exec.SetWorkingDirectory(
-            &windows::core::BSTR::from(crate::config::config_dir().to_string_lossy().as_ref()),
-        );
+        let _ = exec.SetWorkingDirectory(&windows::core::BSTR::from(
+            crate::config::config_dir().to_string_lossy().as_ref(),
+        ));
 
         // 主体：以当前用户身份、交互式运行（托盘图标才看得见）。
         let Ok(principal) = definition.Principal() else {
@@ -240,9 +240,7 @@ fn register_main_task() -> bool {
         let _ = settings.SetRestartCount(999);
         let _ = settings.SetRestartInterval(&windows::core::BSTR::from("PT1M"));
         let _ = settings.SetStartWhenAvailable(VARIANT_TRUE);
-        let _ = settings.SetMultipleInstances(
-            TASK_INSTANCES_IGNORE_NEW,
-        );
+        let _ = settings.SetMultipleInstances(TASK_INSTANCES_IGNORE_NEW);
 
         let Some(folder) = task_folder(&service) else {
             eprintln!("[autostart] 取根文件夹失败");
@@ -317,20 +315,24 @@ fn register_watchdog_task() -> bool {
         };
         let cmd = watchdog_command();
         if exec
-            .SetPath(&windows::core::BSTR::from(cmd.first().map(|s| s.as_str()).unwrap_or("")))
+            .SetPath(&windows::core::BSTR::from(
+                cmd.first().map(|s| s.as_str()).unwrap_or(""),
+            ))
             .is_err()
         {
             return false;
         }
         if exec
-            .SetArguments(&windows::core::BSTR::from(cmd.get(1).map(|s| s.as_str()).unwrap_or("")))
+            .SetArguments(&windows::core::BSTR::from(
+                cmd.get(1).map(|s| s.as_str()).unwrap_or(""),
+            ))
             .is_err()
         {
             return false;
         }
-        let _ = exec.SetWorkingDirectory(
-            &windows::core::BSTR::from(crate::config::config_dir().to_string_lossy().as_ref()),
-        );
+        let _ = exec.SetWorkingDirectory(&windows::core::BSTR::from(
+            crate::config::config_dir().to_string_lossy().as_ref(),
+        ));
 
         let Ok(principal) = definition.Principal() else {
             return false;

@@ -22,6 +22,5 @@ pub fn make_icon(running: bool) -> tray_icon::Icon {
         (TRAY_SIZE * TRAY_SIZE * 4) as usize,
         "托盘图标 raw 数据尺寸不对，重新跑 assets/make_icon.py"
     );
-    tray_icon::Icon::from_rgba(rgba.to_vec(), TRAY_SIZE, TRAY_SIZE)
-        .expect("生成托盘图标失败")
+    tray_icon::Icon::from_rgba(rgba.to_vec(), TRAY_SIZE, TRAY_SIZE).expect("生成托盘图标失败")
 }

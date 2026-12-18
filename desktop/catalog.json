@@ -1,0 +1,209 @@
+{
+  "apps": [
+    {
+      "id": "tmop",
+      "name": "TMOP",
+      "description": "Windows 系统监视器，中文界面，Rust + Slint。",
+      "tags": ["系统工具", "Rust", "Slint"],
+      "repo": "https://github.com/PT123123/tmop",
+      "install": {
+        "root": "C:\\workshop",
+        "prefix": "tmop",
+        "mainExe": "TMOP-windows-x64.exe"
+      },
+      "source": "%USERPROFILE%\\Desktop\\project\\tmop",
+      "outputs": ["target\\release\\tmop.exe"]
+    },
+    {
+      "id": "vigorhub",
+      "name": "VigorHub",
+      "description": "健康运动数据桌面中转站：WiFi ADB 拉取手环和 gymbuddy 数据；glassdeck 小组件随包部署。",
+      "tags": ["健康", "Rust", "GPUI"],
+      "repo": "https://github.com/PT123123/vigorhub",
+      "install": {
+        "root": "C:\\workshop",
+        "prefix": "vigorhub",
+        "mainExe": "vigorhub.exe"
+      },
+      "source": "D:\\Code\\vigorhub",
+      "outputs": ["target\\release\\vigorhub.exe"]
+    },
+    {
+      "id": "aura",
+      "name": "Aura",
+      "description": "轻量壁纸管理器，Rust 编写，带 GPU shader 渲染。",
+      "tags": ["壁纸", "Rust", "GPU"],
+      "repo": "https://github.com/PT123123/aura",
+      "install": {
+        "root": "C:\\workshop",
+        "prefix": "aura",
+        "mainExe": "aura.exe"
+      },
+      "source": "%USERPROFILE%\\Desktop\\project\\aura",
+      "outputs": ["target\\release\\aura.exe"]
+    },
+    {
+      "id": "anki-qt",
+      "name": "Anki Qt",
+      "description": "Anki 的 Qt6 桌面壳：Rust core + WebView2 卡片渲染。",
+      "tags": ["学习", "C++", "Qt6"],
+      "repo": "https://github.com/PT123123/anki-qt",
+      "install": {
+        "dir": "%LOCALAPPDATA%\\Programs\\anki-qt",
+        "mainExe": "anki-qt.exe"
+      },
+      "source": "D:\\Code\\anki\\anki-qt",
+      "outputs": ["out\\dist\\anki-qt\\anki-qt.exe"]
+    },
+    {
+      "id": "quire-gpui",
+      "name": "Quire GPUI",
+      "description": "Quire 桌面版，Rust + GPUI 重写。",
+      "tags": ["阅读", "Rust", "GPUI"],
+      "repo": "https://github.com/PT123123/quire-gpui",
+      "install": {
+        "root": "C:\\workshop",
+        "prefix": "quire-gpui",
+        "mainExe": "quire-gpui-{version}.exe"
+      },
+      "source": "D:\\Code\\quire\\quire-gpui",
+      "outputs": ["target\\release\\quire-gpui.exe"]
+    },
+    {
+      "id": "flowtary",
+      "name": "Flowtary",
+      "description": "Everything 风格的文件搜索器，C++ 索引 + Qt/Slint 界面，支持 exe 专用索引。",
+      "tags": ["文件搜索", "C++", "Qt"],
+      "repo": "https://github.com/PT123123/flowtary",
+      "install": {
+        "root": "C:\\workshop",
+        "prefix": "Flowtary",
+        "mainExe": "flowtary-{version}.exe"
+      },
+      "source": "D:\\Code\\flowtary",
+      "outputs": ["build\\flowtary.exe"]
+    },
+    {
+      "id": "snip",
+      "name": "Snip",
+      "description": "截图与贴图小工具，Rust 编写（mycopy/snip）。",
+      "tags": ["截图", "Rust", "桌面"],
+      "repo": "https://github.com/PT123123/snip",
+      "install": {
+        "root": "C:\\workshop",
+        "prefix": "snip",
+        "mainExe": "snip.exe"
+      },
+      "source": "D:\\Code\\mycopy\\snip",
+      "outputs": ["target\\release\\snip.exe"]
+    },
+    {
+      "id": "aw-qtui",
+      "name": "ActivityWatch Qt",
+      "description": "ActivityWatch 的原生 Qt6 桌面客户端。",
+      "tags": ["效率", "C++", "Qt6"],
+      "repo": "https://github.com/PT123123/aw-qtui",
+      "install": {
+        "root": "C:\\workshop",
+        "prefix": "aw-qtui",
+        "mainExe": "awqtui.exe"
+      },
+      "source": "D:\\Code\\activitywatch\\aw-qtui"
+    },
+    {
+      "id": "lanrepo",
+      "name": "lanrepo",
+      "description": "本机 APK 局域网仓库的管理端：HTTP 服务 + 浏览器界面 + 托盘。",
+      "tags": ["工具", "Rust", "局域网"],
+      "repo": "https://github.com/PT123123/lanrepo",
+      "install": {
+        "root": "C:\\workshop",
+        "prefix": "lanrepo",
+        "mainExe": "lanrepo.exe"
+      },
+      "source": "D:\\Code\\obtainapk\\lanrepo",
+      "outputs": ["tools\\lanrepo-rs\\target\\release\\lanrepo.exe"]
+    },
+    {
+      "id": "glassdeck",
+      "name": "GlassDeck",
+      "description": "Win11 桌面小组件框架：桌面层卡片、GPU/亚克力渲染、皮肤系统；作为 vigorhub 的依赖一起发布。",
+      "tags": ["桌面组件", "Rust", "Win32"],
+      "repo": "https://github.com/PT123123/glassdeck",
+      "source": "D:\\Code\\glassdeck",
+      "outputs": ["target\\release\\glassdeck.exe"]
+    },
+    {
+      "id": "anki-gpui",
+      "name": "Anki GPUI",
+      "description": "Anki 卡片 GPUI 渲染器，不嵌入 WebView。",
+      "tags": ["学习", "Rust", "GPUI"],
+      "repo": "https://github.com/PT123123/anki-gpui",
+      "source": "D:\\Code\\anki\\anki-gpui",
+      "outputs": ["target\\release\\anki-gpui.exe"]
+    },
+    {
+      "id": "tmop-slint",
+      "name": "TMOP Slint",
+      "description": "TMOP 的 Slint 重写版：总览、进程、诊断、系统页。",
+      "tags": ["系统工具", "Rust", "Slint"],
+      "repo": "https://github.com/PT123123/tmop-slint",
+      "source": "%USERPROFILE%\\Desktop\\project\\tmop-slint",
+      "outputs": ["target\\release\\tmop-slint.exe"]
+    },
+    {
+      "id": "tmop-nsh",
+      "name": "TMOP NSH",
+      "description": "轻量系统监视器，Slint 编写。",
+      "tags": ["系统工具", "Rust", "Slint"],
+      "repo": "https://github.com/PT123123/tmop-nsh",
+      "source": "%USERPROFILE%\\Desktop\\project\\tmop-nsh",
+      "outputs": ["target\\release\\tmop-nsh.exe"]
+    },
+    {
+      "id": "kmusic",
+      "name": "KMusic",
+      "description": "本地音乐播放器：WinUI 3 前端 + Rust/C++ 音频引擎。",
+      "tags": ["音乐", "WinUI 3", "Rust"],
+      "repo": "https://github.com/PT123123/kmusic",
+      "source": "D:\\Code\\kmusic\\kmusic-win",
+      "outputs": ["build\\kmusic.exe"]
+    },
+    {
+      "id": "mybar",
+      "name": "MyBar",
+      "description": "WinRust 顶栏分支：Win 键接管、任务栏/托盘图标尺寸可调。",
+      "tags": ["桌面", "Rust", "Win32"],
+      "repo": "https://github.com/PT123123/mybar",
+      "source": "D:\\Code\\mybar",
+      "outputs": ["bin\\topbar.exe"]
+    },
+    {
+      "id": "brightwheel",
+      "name": "BrightWheel",
+      "description": "多显示器亮度托盘工具，Twinkle Tray 风格浮窗。",
+      "tags": ["亮度", "Rust", "Slint"],
+      "repo": "https://github.com/PT123123/BrightWheel",
+      "source": "D:\\Code\\twinkle",
+      "outputs": ["target\\release\\BrightWheel.exe"]
+    },
+    {
+      "id": "slidetrace",
+      "name": "SlideTrace",
+      "description": "以讲话时间为主轴的演讲创作与演练工作台。",
+      "tags": ["演讲", "Rust", "Slint"],
+      "repo": "https://github.com/PT123123/slidetrace",
+      "source": "D:\\Code\\slidetrace",
+      "outputs": ["target\\release\\slidetrace.exe"]
+    },
+    {
+      "id": "taskinformer",
+      "name": "TaskInformer",
+      "description": "Windows 原生任务管理器，SystemInformer 中文 fork。",
+      "tags": ["系统工具", "C++", "Win32"],
+      "repo": "https://github.com/PT123123/taskinformer-win32",
+      "source": "%USERPROFILE%\\Desktop\\taskinformer-win32",
+      "outputs": [".local\\control-textonly\\taskinformer.exe"]
+    }
+  ]
+}

@@ -1,11 +1,17 @@
-//! HTTP 服务：仓库静态文件 + 管理界面 + 上传 API。
+//! HTTP 服务：仓库静态文件 + 本机管理接口。
 //!
-//! 同一个端口上三件事并存，手机端和浏览器端互不干扰：
+//! 管理界面已经换成原生 Slint 窗口（`lanrepo win`），这里只留手机端要用的
+//! 仓库文件和几支脚本用的本机接口：
 //!
 //! ```text
-//! /                       管理界面（HTML）
-//! /api/status             状态 JSON（界面轮询它）
-//! /api/upload             上传 APK（只有本机能调）
+//! /api/status             状态 JSON
+//! /api/packages           应用列表 JSON
+//! /api/desktop            电脑端软件目录（安装目录 / exe / 运行状态 / 开机启动项）
+//! /api/desktop/register   登记一次 deploy 的部署信息（只有本机能调）
+//! /api/desktop/start      启动目录里已登记的主程序（只有本机能调）
+//! /api/desktop/open       资源管理器打开软件目录里的路径（只有本机能调）
+//! /api/open-folder        资源管理器打开记录的仓库目录（只有本机能调）
+//! /api/settings           开机自启状态
 //! /index-v2.json          F-Droid 索引（手机读这个）
 //! /<包名>_<versionCode>.apk  APK 本体（手机下载这个）
 //! ```
@@ -20,20 +26,17 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
 use serde_json::json;
 
 use crate::config::{Settings, APP_NAME};
 use crate::netinfo::LanAddresses;
-use crate::publish::publish_apk;
 use crate::repo::{load_packages, repo_stats};
 
-/// 单个 APK 上限 6 GB。
-const MAX_UPLOAD: u64 = 6 * 1024 * 1024 * 1024;
+/// 发文件时一次读多少。
 const CHUNK: usize = 1 << 16;
 
 fn extra_type(suffix: &str) -> Option<&'static str> {
@@ -44,104 +47,23 @@ fn extra_type(suffix: &str) -> Option<&'static str> {
         ".png" => Some("image/png"),
         ".svg" => Some("image/svg+xml"),
         ".webmanifest" => Some("application/manifest+json"),
-        ".html" => Some("text/html; charset=utf-8"),
-        ".js" => Some("text/javascript; charset=utf-8"),
-        ".css" => Some("text/css; charset=utf-8"),
-        ".ico" => Some("image/x-icon"),
         _ => None,
     }
 }
 
-/// 一次上传 + 入仓的任务。
-#[derive(Debug, Clone, Serialize)]
-pub struct Job {
-    pub id: String,
-    pub filename: String,
-    /// pending / running / done / error
-    pub state: String,
-    pub lines: Vec<String>,
-    pub verdict: String,
-    pub error: String,
-    #[serde(rename = "exitCode")]
-    pub exit_code: i32,
-    /// 结束时间（不进 JSON），给历史清理用。
-    #[serde(skip_serializing)]
-    pub finished_at: Option<SystemTime>,
-}
-
-impl Job {
-    fn new(filename: String) -> Self {
-        Self {
-            id: format!("{:x}", rand_id()),
-            filename,
-            state: "pending".into(),
-            lines: Vec::new(),
-            verdict: String::new(),
-            error: String::new(),
-            exit_code: -1,
-            finished_at: None,
-        }
-    }
-}
-
-/// 已结束任务在内存里留多少个。拖拽上传的历史可以翻，但不许只进不出。
-const MAX_FINISHED_JOBS: usize = 20;
-
-/// 已结束任务最多留 1 小时，之后就算没满 20 个也清。
-const FINISHED_JOB_TTL: u64 = 3600;
-
-/// 任务历史的清理规则：已结束的最多留 `MAX_FINISHED_JOBS` 个、
-/// 最多留 `FINISHED_JOB_TTL` 秒，pending/running 的不动。
-/// 上传接口每次插新任务时顺手清一遍，不然 jobs 这个 HashMap
-/// 只进不出，常驻几个月就是个慢泄漏（每条历史还带着完整输出日志）。
-fn prune_jobs(jobs: &mut HashMap<String, Job>) {
-    let now = SystemTime::now();
-    jobs.retain(|_, j| match j.finished_at {
-        Some(t) => now
-            .duration_since(t)
-            .map(|d| d.as_secs() < FINISHED_JOB_TTL)
-            .unwrap_or(false),
-        None => true,
-    });
-    let mut finished: Vec<(SystemTime, String)> = jobs
-        .iter()
-        .filter_map(|(id, j)| j.finished_at.map(|t| (t, id.clone())))
-        .collect();
-    if finished.len() <= MAX_FINISHED_JOBS {
-        return;
-    }
-    finished.sort();
-    let excess = finished.len() - MAX_FINISHED_JOBS;
-    for (_, id) in finished.into_iter().take(excess) {
-        jobs.remove(&id);
-    }
-}
-
-fn rand_id() -> u64 {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    now.wrapping_mul(0x9E3779B97F4A7C15) ^ n.wrapping_mul(0xBF58476D1CE4E5B9)
-}
-
-/// 服务状态 + 任务队列。HTTP 处理器通过它拿共享状态。
+/// 服务状态。HTTP 处理器通过它拿共享状态。
 pub struct RepoService {
     pub root: PathBuf,
     pub repo_dir: PathBuf,
     pub port: u16,
     pub host: String,
     pub started_at: Mutex<Option<SystemTime>>,
-    pub jobs: Arc<Mutex<HashMap<String, Job>>>,
     pub lan: LanAddresses,
     pub mdns: Arc<Mutex<crate::mdns::MdnsAdvertiser>>,
-    /// 索引解析缓存。界面每 8 秒轮询 /api/status，文件没变（mtime + 大小）
+    /// 索引解析缓存。脚本轮询 /api/status 时，文件没变（mtime + 大小）
     /// 就不重读 index-v2.json，省掉每轮的全量读盘 + 解析。
     packages_cache: Mutex<Option<PackageCache>>,
-    /// 开机自启状态的缓存秒数。界面每 8 秒轮询一次，
-    /// 每次都去问 Windows 计划任务太频繁了。
+    /// 开机自启状态的缓存秒数。每次都去问 Windows 计划任务太频繁了。
     pub autostart_cache: Arc<Mutex<Option<(SystemTime, bool)>>>,
     /// 停止标志：置 true 后 HTTP 线程退出、端口释放。
     stop_flag: Arc<AtomicBool>,
@@ -165,7 +87,6 @@ impl RepoService {
             port,
             host: host.to_string(),
             started_at: Mutex::new(None),
-            jobs: Arc::new(Mutex::new(HashMap::new())),
             lan: LanAddresses::new(),
             mdns: Arc::new(Mutex::new(crate::mdns::MdnsAdvertiser::new())),
             packages_cache: Mutex::new(None),
@@ -262,7 +183,12 @@ impl RepoService {
         let now = SystemTime::now();
         if !fresh {
             if let Some((at, value)) = *cache {
-                if now.duration_since(at).map(|d| d.as_secs_f32()).unwrap_or(999.0) < 30.0 {
+                if now
+                    .duration_since(at)
+                    .map(|d| d.as_secs_f32())
+                    .unwrap_or(999.0)
+                    < 30.0
+                {
                     return value;
                 }
             }
@@ -305,8 +231,7 @@ impl RepoService {
             dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
         });
 
-        let packages_json: Vec<serde_json::Value> =
-            packages.iter().map(package_json).collect();
+        let packages_json: Vec<serde_json::Value> = packages.iter().map(package_json).collect();
 
         json!({
             "version": crate::VERSION,
@@ -362,7 +287,6 @@ fn package_json(p: &crate::repo::Package) -> serde_json::Value {
 struct Request {
     method: String,
     path: String,
-    query: String,
     headers: HashMap<String, String>,
 }
 
@@ -471,8 +395,12 @@ impl RepoService {
 
 fn handle_client(mut stream: TcpStream, service: Arc<RepoService>) -> std::io::Result<()> {
     stream.set_nodelay(true).ok();
-    stream.set_read_timeout(Some(std::time::Duration::from_secs(30))).ok();
-    stream.set_write_timeout(Some(std::time::Duration::from_secs(60))).ok();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+        .ok();
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(60)))
+        .ok();
 
     let peer = stream
         .peer_addr()
@@ -503,16 +431,16 @@ fn handle_client(mut stream: TcpStream, service: Arc<RepoService>) -> std::io::R
         }
     }
 
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target.clone(), String::new()),
+    // 查询串一律忽略：现在没有任何接口靠它传参。
+    let path = match target.split_once('?') {
+        Some((p, _)) => p.to_string(),
+        None => target.clone(),
     };
     let path = percent_decode(&path);
 
     let request = Request {
         method,
         path,
-        query,
         headers,
     };
 
@@ -524,7 +452,13 @@ fn handle_client(mut stream: TcpStream, service: Arc<RepoService>) -> std::io::R
             handle_post(&mut stream, &request, &service, &peer, &mut reader)?;
         }
         _ => {
-            write_status(&mut stream, 405, "text/plain; charset=utf-8", b"405 Method Not Allowed", true)?;
+            write_status(
+                &mut stream,
+                405,
+                "text/plain; charset=utf-8",
+                b"405 Method Not Allowed",
+                true,
+            )?;
         }
     }
     let _ = stream.flush();
@@ -618,17 +552,11 @@ fn handle_get(
     stream: &mut TcpStream,
     request: &Request,
     service: &Arc<RepoService>,
-    peer: &str,
+    _peer: &str,
     with_body: bool,
 ) -> std::io::Result<()> {
     let path = request.path.as_str();
 
-    if path == "/" || path == "/index.html" {
-        return serve_web_file(stream, "index.html", with_body);
-    }
-    if let Some(rest) = path.strip_prefix("/static/") {
-        return serve_web_file(stream, rest, with_body);
-    }
     if path == "/api/status" {
         return write_json(stream, 200, &service.status());
     }
@@ -640,114 +568,22 @@ fn handle_get(
     if path == "/api/settings" {
         return write_json(stream, 200, &service.settings(true));
     }
-    if let Some(job_id) = path.strip_prefix("/api/job/") {
-        let jobs = service.jobs.lock().unwrap();
-        return match jobs.get(job_id) {
-            Some(job) => write_json(stream, 200, &serde_json::to_value(job).unwrap()),
-            None => write_json(stream, 404, &json!({ "error": "没有这个任务" })),
-        };
-    }
-    if path == "/favicon.ico" {
-        let icon = service.repo_dir.join("icon.png");
-        if icon.is_file() {
-            return serve_file(stream, &icon, request, with_body);
-        }
-        return write_status(stream, 204, "image/x-icon", b"", with_body);
+    if path == "/api/desktop" {
+        return write_json(stream, 200, &crate::desktop::catalog_json(&service.root));
     }
 
-    // 应用图标兜底：/icon/<包名>。索引里有 fdroid 提的图标就轮不到它，
-    // 它兜的是 R8 混淆资源那种 fdroid 提不出来的包（详见 apkicon.rs）。
-    if let Some(pkg) = path.strip_prefix("/icon/") {
-        return serve_app_icon(stream, service, pkg, request, with_body);
+    // 管理界面是原生窗口，根路径不再有网页；给个明白话，省得以为连错服务。
+    if path == "/" || path == "/index.html" {
+        return write_status(
+            stream,
+            404,
+            "text/plain; charset=utf-8",
+            "这是 ObtainAPK 局域网仓库。手机端请把 http://<本机地址>:<端口>/ 填进 ObtainAPK 的「F-Droid 仓库」源；管理界面请在本机托盘图标里点「打开管理界面」。".as_bytes(),
+            with_body,
+        );
     }
 
     serve_repo_path(stream, service, path, request, with_body)
-}
-
-/// /icon/<包名>：优先磁盘缓存（icons-cache/<包>_<vcode>.<ext>），
-/// 没有就从最新版本的 APK 里懒提取一次再落盘。
-fn serve_app_icon(
-    stream: &mut TcpStream,
-    service: &Arc<RepoService>,
-    pkg_raw: &str,
-    request: &Request,
-    with_body: bool,
-) -> std::io::Result<()> {
-    let pkg = percent_decode(pkg_raw);
-    let valid = !pkg.is_empty()
-        && !pkg.contains("..")
-        && pkg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'$');
-    let packages = service.packages();
-    let pkg_entry = valid.then(|| packages.iter().find(|p| p.id == pkg)).flatten();
-    let Some(entry) = pkg_entry else {
-        return write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body);
-    };
-    let Some(latest) = entry.latest() else {
-        return write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body);
-    };
-    let vcode = latest.version_code;
-
-    let cache_dir = service.root.join("icons-cache");
-    let _ = std::fs::create_dir_all(&cache_dir);
-    for ext in ["svg", "png", "webp"] {
-        let cached = cache_dir.join(format!("{pkg}_{vcode}.{ext}"));
-        if cached.is_file() {
-            return serve_file(stream, &cached, request, with_body);
-        }
-    }
-
-    // 提取加全局锁：并发首访同一个包时只提一次。
-    static ICON_EXTRACT: Mutex<()> = Mutex::new(());
-    let guard = match ICON_EXTRACT.lock() {
-        Ok(g) => g,
-        Err(e) => e.into_inner(),
-    };
-    for ext in ["svg", "png", "webp"] {
-        let cached = cache_dir.join(format!("{pkg}_{vcode}.{ext}"));
-        if cached.is_file() {
-            drop(guard);
-            return serve_file(stream, &cached, request, with_body);
-        }
-    }
-    // 索引里的 file 名带前导斜杠（fdroid 的写法），join 前必须剥掉，
-    // 否则 Path::join 会把整个前缀替换成盘根，指向不存在的 C:\xxx.apk。
-    let apk_path = service.repo_dir.join(latest.file.trim_start_matches('/'));
-    let asset = crate::apkicon::extract_from_apk(&apk_path).and_then(|a| {
-        let target = cache_dir.join(format!("{pkg}_{vcode}.{}", a.ext));
-        let tmp = cache_dir.join(format!(
-            ".tmp-{pkg}-{vcode}-{}-{}",
-            now_secs(),
-            rand_id() & 0xffff_ffff
-        ));
-        std::fs::write(&tmp, &a.data).ok()?;
-        if std::fs::rename(&tmp, &target).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        Some(a)
-    });
-    drop(guard);
-
-    match asset {
-        Some(asset) => {
-            let ct = extra_type(&format!(".{}", asset.ext)).unwrap_or("application/octet-stream");
-            let head = format!(
-                "HTTP/1.1 200 OK\r\n\
-                 Content-Type: {ct}\r\n\
-                 Content-Length: {}\r\n\
-                 Cache-Control: public, max-age=3600\r\n\
-                 Connection: close\r\n\r\n",
-                asset.data.len()
-            );
-            stream.write_all(head.as_bytes())?;
-            if with_body {
-                stream.write_all(&asset.data)?;
-            }
-            Ok(())
-        }
-        None => write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body),
-    }
 }
 
 fn handle_post(
@@ -761,7 +597,11 @@ fn handle_post(
 
     if path == "/api/settings" {
         if !is_loopback(peer) {
-            return write_json(stream, 403, &json!({ "error": "改设置只接受来自本机的请求" }));
+            return write_json(
+                stream,
+                403,
+                &json!({ "error": "改设置只接受来自本机的请求" }),
+            );
         }
         let length: usize = request
             .headers
@@ -776,299 +616,169 @@ fn handle_post(
         return write_json(stream, 200, &service.update_settings(&patch));
     }
 
-    if path == "/api/upload" {
-        return handle_upload(stream, request, service, peer, reader);
-    }
-
-    if path == "/api/remove" {
-        return handle_remove(stream, request, service, peer);
-    }
-
-    write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", true)
-}
-
-/// POST /api/remove?package=<包名> —— 整包下架（所有版本 + 图标 + metadata）并重建索引。
-/// 和上传一样只接受本机请求；局域网端点对仓库永远是只读的。
-fn handle_remove(
-    stream: &mut TcpStream,
-    request: &Request,
-    service: &Arc<RepoService>,
-    peer: &str,
-) -> std::io::Result<()> {
-    if !is_loopback(peer) {
-        return write_json(stream, 403, &json!({ "error": "下架只接受来自本机的请求（局域网只读）" }));
-    }
-
-    let mut raw_pkg = String::new();
-    for pair in request.query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == "package" {
-                raw_pkg = percent_decode(v);
-                break;
-            }
+    if path == "/api/open-folder" {
+        if !is_loopback(peer) {
+            return write_json(
+                stream,
+                403,
+                &json!({ "error": "打开目录只接受来自本机的请求（局域网只读）" }),
+            );
         }
+        open_in_explorer(&service.root);
+        return write_json(
+            stream,
+            200,
+            &json!({ "ok": true, "path": service.root.to_string_lossy() }),
+        );
     }
 
-    // 包名要当文件名通配符传给下架脚本，不合法的一律拒绝，防路径穿越。
-    let pkg = raw_pkg.trim().to_string();
-    let valid = pkg.len() <= 200
-        && pkg.contains('.')
-        && pkg.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
-        && pkg
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '$');
-    if !valid {
-        return write_json(stream, 400, &json!({ "error": format!("包名不合法：{raw_pkg}") }));
-    }
-
-    let job = Job::new(format!("下架 {pkg}"));
-    let job_id = job.id.clone();
-    {
-        let mut jobs = service.jobs.lock().unwrap();
-        prune_jobs(&mut jobs);
-        jobs.insert(job_id.clone(), job);
-    }
-    let service2 = Arc::clone(service);
-    let job_id2 = job_id.clone();
-    let pkg2 = pkg.clone();
-    std::thread::spawn(move || {
-        run_remove_job(&service2, &job_id2, &pkg2);
-    });
-
-    write_json(stream, 202, &json!({ "job": job_id, "package": pkg }))
-}
-
-fn handle_upload(
-    stream: &mut TcpStream,
-    request: &Request,
-    service: &Arc<RepoService>,
-    peer: &str,
-    reader: &mut BufReader<TcpStream>,
-) -> std::io::Result<()> {
-    if !is_loopback(peer) {
-        return write_json(stream, 403, &json!({ "error": "上传只接受来自本机的请求（局域网只读）" }));
-    }
-    let length: u64 = request
-        .headers
-        .get("content-length")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
-    if length == 0 {
-        return write_json(stream, 411, &json!({ "error": "请求体是空的" }));
-    }
-    if length > MAX_UPLOAD {
-        return write_json(stream, 413, &json!({ "error": "文件太大了" }));
-    }
-
-    // 文件名从查询串里取。
-    let mut raw_name = "app.apk".to_string();
-    for pair in request.query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == "filename" {
-                raw_name = percent_decode(v);
-                break;
-            }
+    if path == "/api/desktop/register" {
+        if !is_loopback(peer) {
+            return write_json(
+                stream,
+                403,
+                &json!({ "error": "登记只接受来自本机的请求（局域网只读）" }),
+            );
         }
-    }
-    let filename = raw_name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("app.apk")
-        .to_string();
-    let lower = filename.to_ascii_lowercase();
-    if !(lower.ends_with(".apk") || lower.ends_with(".apkm") || lower.ends_with(".apks")) {
-        return write_json(stream, 400, &json!({ "error": "只接受 Android 包（.apk/.apkm/.apks）" }));
-    }
-
-    let upload_dir = service
-        .root
-        .join("tmp")
-        .join(format!("upload-{}-{}", now_secs(), rand_id() & 0xffff_ffff));
-    if std::fs::create_dir_all(&upload_dir).is_err() {
-        return write_json(stream, 500, &json!({ "error": "建临时目录失败" }));
-    }
-    let target = upload_dir.join(&filename);
-
-    // 落盘。
-    {
-        let mut file = match std::fs::File::create(&target) {
-            Ok(f) => f,
-            Err(e) => return write_json(stream, 500, &json!({ "error": format!("存文件失败：{e}") })),
+        let length: usize = request
+            .headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        if length > 64 * 1024 {
+            return write_json(stream, 413, &json!({ "error": "登记信息不能超过 64 KB" }));
+        }
+        let mut body = vec![0u8; length];
+        if !body.is_empty() {
+            reader.read_exact(&mut body)?;
+        }
+        let payload: crate::desktop::RegisterPayload = match serde_json::from_slice(&body) {
+            Ok(payload) => payload,
+            Err(error) => {
+                return write_json(
+                    stream,
+                    400,
+                    &json!({ "ok": false, "error": format!("JSON 解析失败：{error}") }),
+                );
+            }
         };
-        let mut remaining = length;
-        let mut buf = vec![0u8; CHUNK.min(remaining as usize).max(1)];
-        while remaining > 0 {
-            let want = buf.len().min(remaining as usize);
-            let read = match reader.read(&mut buf[..want]) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(_) => break,
-            };
-            if file.write_all(&buf[..read]).is_err() {
-                break;
-            }
-            remaining -= read as u64;
+        return match crate::desktop::register(&service.root, payload) {
+            Ok(value) => write_json(stream, 200, &value),
+            Err(error) => write_json(stream, 400, &json!({ "ok": false, "error": error })),
+        };
+    }
+
+    if path == "/api/desktop/open" {
+        if !is_loopback(peer) {
+            return write_json(
+                stream,
+                403,
+                &json!({ "error": "打开目录只接受来自本机的请求（局域网只读）" }),
+            );
         }
+        let length: usize = request
+            .headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let mut body = vec![0u8; length.min(64 * 1024)];
+        if !body.is_empty() {
+            reader.read_exact(&mut body)?;
+        }
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+        let Some(requested) = payload.get("path").and_then(|v| v.as_str()) else {
+            return write_json(stream, 400, &json!({ "error": "缺少 path" }));
+        };
+        return match crate::desktop::allowed_path(&service.root, requested) {
+            Some(path) => {
+                reveal_path(&path);
+                write_json(
+                    stream,
+                    200,
+                    &json!({ "ok": true, "path": path.to_string_lossy() }),
+                )
+            }
+            None => write_json(stream, 403, &json!({ "error": "这个路径不在软件目录里" })),
+        };
     }
 
-    // 起后台任务入仓。
-    let job = Job::new(filename.clone());
-    let job_id = job.id.clone();
-    {
-        let mut jobs = service.jobs.lock().unwrap();
-        prune_jobs(&mut jobs);
-        jobs.insert(job_id.clone(), job);
+    if path == "/api/desktop/start" {
+        if !is_loopback(peer) {
+            return write_json(
+                stream,
+                403,
+                &json!({ "error": "启动程序只接受来自本机的请求" }),
+            );
+        }
+        let length: usize = request
+            .headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let mut body = vec![0u8; length.min(64 * 1024)];
+        if !body.is_empty() {
+            reader.read_exact(&mut body)?;
+        }
+        let payload: serde_json::Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+        let Some(requested) = payload.get("path").and_then(|v| v.as_str()) else {
+            return write_json(stream, 400, &json!({ "error": "缺少 path" }));
+        };
+        return match crate::desktop::allowed_path(&service.root, requested) {
+            Some(target) if target.is_file() => {
+                use std::os::windows::process::CommandExt;
+                let launched = std::process::Command::new(&target)
+                    .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                    .spawn()
+                    .is_ok();
+                if launched {
+                    // 进程表刚变过，丢掉 5 秒快照缓存，界面刷新就能看到「运行中」
+                    crate::workshop::invalidate();
+                    write_json(
+                        stream,
+                        200,
+                        &json!({ "ok": true, "path": target.to_string_lossy() }),
+                    )
+                } else {
+                    write_json(stream, 500, &json!({ "ok": false, "error": "启动失败" }))
+                }
+            }
+            _ => write_json(stream, 403, &json!({ "error": "这个 exe 不在软件目录里" })),
+        };
     }
-    let service2 = Arc::clone(service);
-    let target2 = target.clone();
-    let job_id2 = job_id.clone();
-    std::thread::spawn(move || {
-        run_job(&service2, &job_id2, &target2);
-    });
 
-    write_json(
+    write_status(
         stream,
-        202,
-        &json!({ "job": job_id, "filename": filename, "bytes": length }),
+        404,
+        "text/plain; charset=utf-8",
+        b"404 Not Found",
+        true,
     )
 }
 
-fn run_job(service: &Arc<RepoService>, job_id: &str, apk_path: &Path) {
-    let job = {
-        let mut jobs = service.jobs.lock().unwrap();
-        match jobs.get_mut(job_id) {
-            Some(j) => {
-                j.state = "running".into();
-                j.clone()
-            }
-            None => return,
-        }
-    };
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let lines2 = Arc::clone(&lines);
-    let result = publish_apk(&service.root, apk_path, move |line| {
-        lines2.lock().unwrap().push(line);
-    });
-
-    {
-        let mut jobs = service.jobs.lock().unwrap();
-        if let Some(j) = jobs.get_mut(job_id) {
-            j.lines = lines.lock().unwrap().clone();
-            j.finished_at = Some(SystemTime::now());
-            match &result {
-                Ok(r) => {
-                    j.verdict = r.verdict.clone();
-                    j.exit_code = r.exit_code;
-                    j.state = if r.ok { "done".into() } else { "error".into() };
-                    if !r.ok {
-                        j.error = "入仓命令返回非零退出码".into();
-                    }
-                }
-                Err(e) => {
-                    j.state = "error".into();
-                    j.error = e.clone();
-                }
-            }
-        }
-    }
-
-    // 清理临时文件。
-    let _ = std::fs::remove_file(apk_path);
-    if apk_path
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .map(|n| n.starts_with("upload-"))
-        .unwrap_or(false)
-    {
-        if let Some(parent) = apk_path.parent() {
-            let _ = std::fs::remove_dir(parent);
-        }
-    }
-    let _ = job;
+/// 在资源管理器里打开仓库根目录（管理界面「仓库目录 · 打开」用）。
+/// 路径固定是服务记录的 root，不接受客户端传路径，不给局域网当成打开任意文件夹的入口。
+fn open_in_explorer(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("explorer")
+        .arg(path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
 }
 
-fn run_remove_job(service: &Arc<RepoService>, job_id: &str, package_id: &str) {
-    {
-        let mut jobs = service.jobs.lock().unwrap();
-        match jobs.get_mut(job_id) {
-            Some(j) => {
-                j.state = "running".into();
-            }
-            None => return,
-        }
+/// 软件目录的「定位」：目录直接打开；exe 用 /select 只选中不启动。
+pub(crate) fn reveal_path(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new("explorer");
+    if path.is_file() {
+        command.arg(format!("/select,{}", path.display()));
+    } else {
+        command.arg(path);
     }
-
-    let lines = Arc::new(Mutex::new(Vec::new()));
-    let lines2 = Arc::clone(&lines);
-    let result = crate::publish::remove_package(&service.root, package_id, move |line| {
-        lines2.lock().unwrap().push(line);
-    });
-
-    let mut jobs = service.jobs.lock().unwrap();
-    if let Some(j) = jobs.get_mut(job_id) {
-        j.lines = lines.lock().unwrap().clone();
-        j.finished_at = Some(SystemTime::now());
-        match &result {
-            Ok(r) => {
-                j.verdict = if r.ok { "已下架".into() } else { String::new() };
-                j.exit_code = r.exit_code;
-                j.state = if r.ok { "done".into() } else { "error".into() };
-                if !r.ok {
-                    j.error = "下架命令返回非零退出码".into();
-                }
-            }
-            Err(e) => {
-                j.state = "error".into();
-                j.error = e.clone();
-            }
-        }
-    }
+    let _ = command.creation_flags(CREATE_NO_WINDOW).spawn();
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn serve_web_file(
-    stream: &mut TcpStream,
-    relative: &str,
-    with_body: bool,
-) -> std::io::Result<()> {
-    let relative = relative.trim_start_matches('/');
-    if relative.is_empty() || relative.contains("..") {
-        return write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body);
-    }
-    // 磁盘优先、内置兜底（cargo install 出来的 exe 旁边没有 web/ 目录）。
-    let Some(body) = crate::web::read_asset(relative) else {
-        return write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body);
-    };
-    let suffix = Path::new(relative)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| format!(".{}", e.to_ascii_lowercase()))
-        .unwrap_or_default();
-    let ct = extra_type(&suffix).unwrap_or("application/octet-stream");
-    let head = format!(
-        "HTTP/1.1 200 OK\r\n\
-         Content-Type: {ct}\r\n\
-         Content-Length: {}\r\n\
-         Cache-Control: no-cache\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes())?;
-    if with_body {
-        stream.write_all(&body)?;
-    }
-    Ok(())
-}
-
-/// 把 URL 路径映射到 repo/ 里的文件，挡住 ../ 穿越。
 fn resolve_repo_path(service: &Arc<RepoService>, path: &str) -> Option<PathBuf> {
     let relative = path.trim_start_matches('/');
     if relative.is_empty() {
@@ -1093,7 +803,13 @@ fn serve_repo_path(
     with_body: bool,
 ) -> std::io::Result<()> {
     let Some(target) = resolve_repo_path(service, path) else {
-        return write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body);
+        return write_status(
+            stream,
+            404,
+            "text/plain; charset=utf-8",
+            b"404 Not Found",
+            with_body,
+        );
     };
     serve_file(stream, &target, request, with_body)
 }
@@ -1105,7 +821,13 @@ fn serve_file(
     with_body: bool,
 ) -> std::io::Result<()> {
     let Ok(meta) = std::fs::metadata(target) else {
-        return write_status(stream, 404, "text/plain; charset=utf-8", b"404 Not Found", with_body);
+        return write_status(
+            stream,
+            404,
+            "text/plain; charset=utf-8",
+            b"404 Not Found",
+            with_body,
+        );
     };
     let size = meta.len();
     // 注意：Path::extension() 返回的是**不带点**的 "apk"，
@@ -1167,7 +889,11 @@ fn serve_file(
          Accept-Ranges: bytes\r\n\
          Last-Modified: {last_modified}\r\n\
          Cache-Control: {cache_control}\r\n",
-        if status == 206 { "Partial Content" } else { "OK" }
+        if status == 206 {
+            "Partial Content"
+        } else {
+            "OK"
+        }
     );
     if status == 206 {
         head.push_str(&format!("Content-Range: bytes {start}-{end}/{size}\r\n"));
@@ -1249,4 +975,47 @@ pub fn check_port_free(port: u16) -> bool {
 
 pub fn app_name() -> &'static str {
     APP_NAME
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// 端到端验证 /api/desktop/register：走完整 HTTP 解析 + 本机校验 + catalog 回写。
+    /// 用临时端口，不碰用户正在跑的 8080 服务，也不会触发防火墙提权。
+    #[test]
+    fn register_via_http_updates_catalog() {
+        let root = std::env::temp_dir().join(format!("lanrepo-register-test-{}", rand_id()));
+        let desktop = root.join("desktop");
+        let _ = std::fs::create_dir_all(&desktop);
+        std::fs::write(desktop.join("catalog.json"), r#"{"apps":[]}"#).unwrap();
+
+        let service = Arc::new(RepoService::new(root.clone(), 0, "127.0.0.1"));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let svc = Arc::clone(&service);
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let _ = handle_client(stream, svc);
+        });
+
+        let body = r#"{"id":"api-test","name":"API Test","install":{"dir":"C:\\workshop\\api-test-1.2.3","mainExe":"api-test.exe"},"version":"1.2.3"}"#;
+        let mut client = TcpStream::connect(addr).unwrap();
+        let request = format!(
+            "POST /api/desktop/register HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        client.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        server.join().unwrap();
+
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let catalog = crate::desktop::catalog_json(&root);
+        assert_eq!(catalog["count"], 1);
+        assert_eq!(catalog["apps"][0]["id"], "api-test");
+        assert_eq!(catalog["apps"][0]["version"], "1.2.3");
+    }
 }

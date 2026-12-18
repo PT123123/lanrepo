@@ -5,6 +5,10 @@ set shell := ["powershell.exe", "-NoProfile", "-Command"]
 
 PORT := "8080"
 
+# 构建并铺到 C:\workshop\lanrepo-<版本>（版本取自 tools/lanrepo-rs/Cargo.toml），同时维护用户 PATH
+install:
+	powershell -NoProfile -ExecutionPolicy Bypass -File "{{justfile_directory()}}/scripts/install-lanrepo.ps1"
+
 # 看索引内容、仓库状态、本机地址
 default: status
 
@@ -27,14 +31,22 @@ remove *pkgs:
 serve port=PORT:
 	& "{{justfile_directory()}}/scripts/serve.ps1" -Action serve -Port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-# 浏览器管理界面 + Windows 托盘图标（常驻后台）
+# 托盘图标 + 局域网服务（常驻后台）；点托盘「打开管理界面」开原生窗口
 tray port=PORT:
-	lanrepo tray --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+	& "{{justfile_directory()}}/scripts/lanrepo.ps1" tray --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-# 只开界面不起托盘（前台）
+# 原生管理界面（Slint 窗口，关掉就退出，不常驻）
+win port=PORT:
+	& "{{justfile_directory()}}/scripts/lanrepo.ps1" win --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# win 的别名（老脚本里的 just lan ui 继续可用）
 ui port=PORT:
-	lanrepo serve --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+	& "{{justfile_directory()}}/scripts/lanrepo.ps1" win --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# 只起 HTTP 服务（前台，无界面）
+serve-only port=PORT:
+	& "{{justfile_directory()}}/scripts/lanrepo.ps1" serve --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 # 看仓库状态（不依赖 PowerShell 脚本）
 status-ui port=PORT:
-	lanrepo status --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+	& "{{justfile_directory()}}/scripts/lanrepo.ps1" status --port {{port}}; if ($LASTEXITCODE) { exit $LASTEXITCODE }

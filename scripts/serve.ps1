@@ -46,11 +46,11 @@ function Require-Caddy {
 }
 
 function Do-Serve {
-    # 优先用 lanrepo（Rust 单文件，带浏览器管理界面，还能拖拽上传）。
+    # 优先用 lanrepo（Rust 单文件，仓库文件直出；管理界面是独立的原生窗口）。
     # 没装这个工具就退回 caddy 老路，保证手机端照样能下包。
     $ui = Get-Command lanrepo -ErrorAction SilentlyContinue
     if ($ui) {
-        Write-Host '==> 用 lanrepo 起服务（带浏览器管理界面）' -ForegroundColor Cyan
+        Write-Host '==> 用 lanrepo 起服务（手机端仓库；管理界面请在托盘里点「打开管理界面」）' -ForegroundColor Cyan
         & $ui.Source serve --port $Port
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
         return

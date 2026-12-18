@@ -4,9 +4,17 @@
 //! 进程名也只是一行裸的 "lanrepo.exe"。FileDescription 会被任务管理器
 //! 当作进程显示名。rc.exe 从 Windows SDK 找（机器上有 10.0.26100）；
 //! 万一找不到，winresource 只告警不失败，别让图标挡住构建。
+//!
+//! 另外把 ui/app.slint 编译成 Rust 代码（Slint 的声明式界面，无 webview）。
 
 fn main() {
-    if std::env::var_os("CARGO_CFG_TARGET_OS").and_then(|v| v.into_string().ok()).as_deref()
+    // 界面：编译期生成 Rust 代码，运行时不需要 .slint 文件。
+    slint_build::compile("ui/app.slint").expect("编译 ui/app.slint 失败");
+    println!("cargo:rerun-if-changed=ui");
+
+    if std::env::var_os("CARGO_CFG_TARGET_OS")
+        .and_then(|v| v.into_string().ok())
+        .as_deref()
         != Some("windows")
     {
         return;

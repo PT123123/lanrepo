@@ -66,7 +66,13 @@ pub fn ensure_rules(http_port: u16) {
 /// 中文会乱，但端口是 ASCII 数字，用 utf8_lossy 照样能匹配。
 fn rule_exists(name: &str, port: u16) -> bool {
     let Ok(output) = std::process::Command::new("netsh")
-        .args(["advfirewall", "firewall", "show", "rule", &format!("name={name}")])
+        .args([
+            "advfirewall",
+            "firewall",
+            "show",
+            "rule",
+            &format!("name={name}"),
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
@@ -76,9 +82,7 @@ fn rule_exists(name: &str, port: u16) -> bool {
 }
 
 fn delete_rule(name: &str) -> String {
-    format!(
-        r#"netsh advfirewall firewall delete rule name="{name}""#
-    )
+    format!(r#"netsh advfirewall firewall delete rule name="{name}""#)
 }
 
 /// 专用网络（profile=private）入站放行。

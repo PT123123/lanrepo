@@ -67,8 +67,7 @@ impl ApkFile {
         }
         let eocd = eocd?;
         let count = u16::from_le_bytes(tail[eocd + 10..eocd + 12].try_into().ok()?) as usize;
-        let cd_off =
-            u32::from_le_bytes(tail[eocd + 16..eocd + 20].try_into().ok()?) as usize;
+        let cd_off = u32::from_le_bytes(tail[eocd + 16..eocd + 20].try_into().ok()?) as usize;
         if cd_off < tail_start {
             return None; // 中央目录不在窗口内（APK > 4GB 之类），放弃
         }
@@ -79,8 +78,7 @@ impl ApkFile {
                 return None;
             }
             let method = u16::from_le_bytes(tail[off + 10..off + 12].try_into().ok()?);
-            let csize =
-                u32::from_le_bytes(tail[off + 20..off + 24].try_into().ok()?) as usize;
+            let csize = u32::from_le_bytes(tail[off + 20..off + 24].try_into().ok()?) as usize;
             let name_len = u16::from_le_bytes(tail[off + 28..off + 30].try_into().ok()?) as usize;
             let extra_len = u16::from_le_bytes(tail[off + 30..off + 32].try_into().ok()?) as usize;
             let comment_len =
@@ -419,15 +417,21 @@ fn read_string_pool(data: &[u8], off: usize) -> Option<Vec<String>> {
     let utf8 = flags & 0x100 != 0;
     let mut out = Vec::with_capacity(count.min(1 << 20));
     for i in 0..count {
-        let o =
-            u32::from_le_bytes(data[off + 28 + i * 4..off + 28 + i * 4 + 4].try_into().ok()?)
-                as usize;
+        let o = u32::from_le_bytes(
+            data[off + 28 + i * 4..off + 28 + i * 4 + 4]
+                .try_into()
+                .ok()?,
+        ) as usize;
         let p = off + strings_start + o;
         if p + 2 > data.len() {
             out.push(String::new());
             continue;
         }
-        out.push(if utf8 { read_pool8(data, p).1 } else { read_pool16(data, p).1 });
+        out.push(if utf8 {
+            read_pool8(data, p).1
+        } else {
+            read_pool16(data, p).1
+        });
     }
     Some(out)
 }
@@ -454,8 +458,7 @@ fn parse_bxml(data: &[u8]) -> Option<(Vec<String>, Vec<XmlToken>)> {
                 if off + 16 + 14 > data.len() {
                     break;
                 }
-                let name_idx =
-                    u32::from_le_bytes(data[off + 20..off + 24].try_into().ok()?);
+                let name_idx = u32::from_le_bytes(data[off + 20..off + 24].try_into().ok()?);
                 let name = strings
                     .get(name_idx as usize)
                     .cloned()
@@ -474,12 +477,10 @@ fn parse_bxml(data: &[u8]) -> Option<(Vec<String>, Vec<XmlToken>)> {
                     {
                         for i in 0..attr_count {
                             let a = off + 16 + attr_start + i * attr_size;
-                            let aname =
-                                u32::from_le_bytes(data[a + 4..a + 8].try_into().ok()?);
+                            let aname = u32::from_le_bytes(data[a + 4..a + 8].try_into().ok()?);
                             // Res_value: size(2) res0(1) dataType(1) data(4)，从 a+12 起
                             let dtype = data[a + 15];
-                            let adata =
-                                u32::from_le_bytes(data[a + 16..a + 20].try_into().ok()?);
+                            let adata = u32::from_le_bytes(data[a + 16..a + 20].try_into().ok()?);
                             attrs.push((
                                 strings
                                     .get(aname as usize)
@@ -588,8 +589,11 @@ fn parse_package_chunk(
             let entries_start =
                 u32::from_le_bytes(data[off + 16..off + 20].try_into().unwrap_or([0; 4])) as usize;
             // 密度在 ResTable_config 偏移 14（uint16）
-            let density =
-                u16::from_le_bytes(data[off + 16 + 14..off + 16 + 16].try_into().unwrap_or([0; 2]));
+            let density = u16::from_le_bytes(
+                data[off + 16 + 14..off + 16 + 16]
+                    .try_into()
+                    .unwrap_or([0; 2]),
+            );
             let offsets_off = off + chsize;
             let entries_abs = off + entries_start;
             let width: usize = if tflags & 0x02 != 0 { 2 } else { 4 };
@@ -627,7 +631,10 @@ fn parse_package_chunk(
                     let adata =
                         u32::from_le_bytes(data[ep + 12..ep + 16].try_into().unwrap_or([0; 4]));
                     let resid = (pkg_id << 24) | ((tid as u32) << 16) | i as u32;
-                    entries.entry(resid).or_default().push((density, dtype, adata));
+                    entries
+                        .entry(resid)
+                        .or_default()
+                        .push((density, dtype, adata));
                 }
             }
         }
@@ -798,16 +805,28 @@ fn png_decode(data: &[u8]) -> Option<PngImage> {
             }
             3 => {
                 for x in 0..stride {
-                    let a = if x >= channels { row[x - channels] as u16 } else { 0 };
+                    let a = if x >= channels {
+                        row[x - channels] as u16
+                    } else {
+                        0
+                    };
                     let b = prev[x] as u16;
                     row[x] = row[x].wrapping_add(((a + b) / 2) as u8);
                 }
             }
             4 => {
                 for x in 0..stride {
-                    let a = if x >= channels { row[x - channels] as i32 } else { 0 };
+                    let a = if x >= channels {
+                        row[x - channels] as i32
+                    } else {
+                        0
+                    };
                     let b = prev[x] as i32;
-                    let c = if x >= channels { prev[x - channels] as i32 } else { 0 };
+                    let c = if x >= channels {
+                        prev[x - channels] as i32
+                    } else {
+                        0
+                    };
                     let p = a + b - c;
                     let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
                     let pred = if pa <= pb && pa <= pc {
@@ -895,7 +914,11 @@ fn crc32(data: &[u8]) -> u32 {
     for (i, t) in table.iter_mut().enumerate() {
         let mut c = i as u32;
         for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
         }
         *t = c;
     }
@@ -1144,7 +1167,6 @@ fn path_tag(el: &XmlElement, strings: &[String], arsc: &Arsc) -> String {
     s
 }
 
-
 /// 递归解析一个 drawable 资源引用：位图 / 矢量 / layer-list / 颜色。
 /// layer-list（自适应图标外常见的 inset 包装）按 item 顺序叠成 SVG。
 fn resolve_layer(apk: &mut ApkFile, arsc: &Arsc, resid: u32, depth: u32) -> Layer {
@@ -1152,7 +1174,10 @@ fn resolve_layer(apk: &mut ApkFile, arsc: &Arsc, resid: u32, depth: u32) -> Laye
         return Layer::None;
     }
     let Some(path) = arsc.string_value(resid) else {
-        return arsc.color_value(resid).map(Layer::Color).unwrap_or(Layer::None);
+        return arsc
+            .color_value(resid)
+            .map(Layer::Color)
+            .unwrap_or(Layer::None);
     };
     let path = path.to_string();
     if let Some(ext) = ext_of(&path) {
@@ -1265,7 +1290,11 @@ pub struct IconAsset {
 
 enum Layer {
     Vector(String),
-    Image { data: Vec<u8>, mime: &'static str, ext: &'static str },
+    Image {
+        data: Vec<u8>,
+        mime: &'static str,
+        ext: &'static str,
+    },
     Color(u32),
     None,
 }
@@ -1290,11 +1319,7 @@ fn mime_of(ext: &str) -> &'static str {
 }
 
 /// 读一个资源引用指向的文件（可能还是 xml）。
-fn read_resource_path(
-    apk: &mut ApkFile,
-    arsc: &Arsc,
-    resid: u32,
-) -> Option<(String, Vec<u8>)> {
+fn read_resource_path(apk: &mut ApkFile, arsc: &Arsc, resid: u32) -> Option<(String, Vec<u8>)> {
     let path = arsc.string_value(resid)?.to_string();
     let data = apk.read(&path)?;
     Some((path, data))
@@ -1349,7 +1374,10 @@ pub fn extract_from_apk(apk_path: &Path) -> Option<IconAsset> {
     // 前景是裸矢量（manifest 直接指向 vector drawable）
     if matches!(fg, Layer::None) {
         if let Some(svg) = vector_to_svg(&xml, &arsc) {
-            return Some(IconAsset { data: svg.into_bytes(), ext: "svg" });
+            return Some(IconAsset {
+                data: svg.into_bytes(),
+                ext: "svg",
+            });
         }
     }
     if matches!(fg, Layer::None) {
@@ -1364,10 +1392,16 @@ pub fn extract_from_apk(apk_path: &Path) -> Option<IconAsset> {
             _ => None,
         };
         if let Some(png) = composite_icon_png(data, bg_color) {
-            return Some(IconAsset { data: png, ext: "png" });
+            return Some(IconAsset {
+                data: png,
+                ext: "png",
+            });
         }
         // 解码失败（webp 之类）：透传原图，背景色就顾不上了
-        return Some(IconAsset { data: data.clone(), ext });
+        return Some(IconAsset {
+            data: data.clone(),
+            ext,
+        });
     }
 
     // 矢量前景：SVG 组装，viewBox 裁到 72dp 安全区（108dp 画布居中 18..90），
@@ -1396,5 +1430,8 @@ pub fn extract_from_apk(apk_path: &Path) -> Option<IconAsset> {
         _ => {}
     }
     svg.push_str("</svg>");
-    Some(IconAsset { data: svg.into_bytes(), ext: "svg" })
+    Some(IconAsset {
+        data: svg.into_bytes(),
+        ext: "svg",
+    })
 }

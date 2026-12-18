@@ -81,7 +81,11 @@ impl TrayApp {
         );
         let toggle = MenuItem::with_id(
             ID_TOGGLE,
-            if running { "停止服务" } else { "启动服务" },
+            if running {
+                "停止服务"
+            } else {
+                "启动服务"
+            },
             true,
             None::<Accelerator>,
         );

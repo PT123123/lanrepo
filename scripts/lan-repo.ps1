@@ -35,9 +35,30 @@ function Sdk-Path {
     throw '找不到 Android SDK，请设 ANDROID_HOME'
 }
 
+function Workshop-Tool($Name) {
+    # C:\workshop\<name>-<版本>\<name>.exe，取版本号最高的一份
+    $best = $null; $bestKey = $null
+    Get-ChildItem -LiteralPath 'C:\workshop' -Directory -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like "$Name-*" } |
+        ForEach-Object {
+            $exe = Join-Path $_.FullName "$Name.exe"
+            if (Test-Path -LiteralPath $exe) {
+                $key = if ($_.Name -match '-(\d+)\.(\d+)\.(\d+)$') {
+                    [version]("$($Matches[1]).$($Matches[2]).$($Matches[3])")
+                } else { [version]'0.0.0' }
+                if (-not $bestKey -or $key -gt $bestKey) { $bestKey = $key; $best = $exe }
+            }
+        }
+    return $best
+}
+
 function Tool-Path($Name) {
     $cmd = Get-Command $Name -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
+    if ($Name -eq 'lanrepo') {
+        $ws = Workshop-Tool $Name
+        if ($ws) { return $ws }
+    }
     $local = Join-Path $env:USERPROFILE ".local\bin\$Name.exe"
     if (Test-Path $local) { return $local }
     return $null

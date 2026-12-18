@@ -1,0 +1,1046 @@
+//! 局域网仓库管理界面（Slint）。
+//!
+//! 纯原生窗口：没有 webview、没有 JS、没有 HTML。编译期用 slint-build 编成 Rust，
+//! 运行时只靠 winit + 软件渲染器，进程关掉内存全还回去。
+//!
+//! 数据全由 src/ui.rs 里的后台线程填：这里只管画，不做任何 IO。
+
+import { ScrollView } from "std-widgets.slint";
+
+// ---- 配色（和原来网页版一致）----
+export global Palette {
+    out property <color> bg: #0b0d12;
+    out property <color> bg-soft: #11141c;
+    out property <color> card: #161a24;
+    out property <color> card-hi: #1c2130;
+    out property <color> line: #262c3b;
+    out property <color> text: #e7eaf2;
+    out property <color> dim: #949cb0;
+    out property <color> dimmer: #6c7488;
+    out property <color> accent: #7c5cff;
+    out property <color> ok: #35c98b;
+    out property <color> warn: #f0b429;
+    out property <color> err: #f4685f;
+    out property <color> mono: #0c0f16;
+}
+
+// ---- 数据结构 ----
+
+export struct PkgData {
+    name: string,
+    id: string,
+    version: string,
+    size: string,
+    arch: string,
+    versions: int,
+    versions-label: string,
+    initial: string,
+    hue-a: color,
+    hue-b: color,
+    apk-path: string,
+}
+
+export struct DeskData {
+    name: string,
+    id: string,
+    version: string,
+    status: string,
+    // 0 = 已部署, 1 = 仅源码, 2 = 未找到
+    kind: int,
+    description: string,
+    running: bool,
+    pid: string,
+    autostart: string,
+    install-dir: string,
+    main-exe: string,
+    can-start: bool,
+}
+
+// ---- 基础控件 ----
+
+// 小标签：版本号、体积、架构这类
+component Tag inherits Rectangle {
+    in property <string> label: "";
+    in property <color> fg: Palette.dim;
+    in property <color> bd: Palette.line;
+    in property <color> fill: Palette.mono;
+
+    height: 21px;
+    width: t.preferred-width + 16px;
+    border-radius: 6px;
+    background: root.fill;
+    border-width: 1px;
+    border-color: root.bd;
+
+    t := Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.label;
+        color: root.fg;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// 按钮：primary 是主操作，on 是「已经在跑」的绿底状态
+component Btn inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> primary: false;
+    in property <bool> on: false;
+    in property <bool> active: true;
+    in property <length> pad-x: 13px;
+
+    callback clicked();
+
+    height: 30px;
+    width: t.preferred-width + 2 * root.pad-x;
+    border-radius: 9px;
+    background: !root.active ? #141821
+        : root.primary ? Palette.accent
+        : root.on ? rgba(53, 201, 139, 0.12)
+        : Palette.card-hi;
+    border-width: 1px;
+    border-color: !root.active ? #1d2230
+        : root.primary ? transparent
+        : root.on ? rgba(53, 201, 139, 0.4)
+        : Palette.line;
+
+    t := Text {
+        text: root.label;
+        color: !root.active ? #5b6377
+            : root.primary ? #ffffff
+            : root.on ? Palette.ok
+            : Palette.text;
+        font-size: 12.5px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    TouchArea {
+        mouse-cursor: root.active ? pointer : default;
+        clicked => {
+            if (root.active) {
+                root.clicked();
+            }
+        }
+    }
+}
+
+// 顶部导航胶囊
+component NavTab inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> selected: false;
+    in property <string> badge: "";
+
+    callback clicked();
+
+    height: 34px;
+    width: t.preferred-width + (root.badge == "" ? 40px : 64px);
+    border-radius: 999px;
+    background: root.selected ? Palette.accent : transparent;
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 7px;
+        alignment: LayoutAlignment.stretch;
+
+        t := Text {
+            text: root.label;
+            color: root.selected ? #ffffff : Palette.dim;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+
+        if (root.badge != "") : Text {
+            text: root.badge;
+            color: root.selected ? #e9ecf8 : Palette.ok;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 数字卡片（应用数 / 构建数 / 体积 / 索引时间）
+component StatTile inherits Rectangle {
+    in property <string> value: "—";
+    in property <string> label: "";
+    in property <bool> compact: false;
+
+    border-radius: 13px;
+    background: @linear-gradient(180deg, Palette.card, Palette.bg-soft);
+    border-width: 1px;
+    border-color: Palette.line;
+
+    VerticalLayout {
+        padding-left: 15px;
+        padding-right: 15px;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 1px;
+        alignment: center;
+
+        Text {
+            text: root.value;
+            color: Palette.text;
+            font-size: root.compact ? 13.5px : 23px;
+            font-weight: root.compact ? 500 : 650;
+            overflow: elide;
+        }
+
+        Text {
+            text: root.label;
+            color: Palette.dimmer;
+            font-size: 11.5px;
+        }
+    }
+}
+
+// 卡片外壳
+component Panel inherits Rectangle {
+    @children
+    border-radius: 14px;
+    background: @linear-gradient(180deg, Palette.card, Palette.bg-soft);
+    border-width: 1px;
+    border-color: Palette.line;
+}
+
+// 一行「标签 + 值 + 按钮」的路径条
+component PathRow inherits Rectangle {
+    in property <string> label: "";
+    in property <string> value: "";
+    in property <string> action-label: "复制";
+    in property <bool> show-open: true;
+
+    callback copy();
+    callback open();
+
+    height: 30px;
+    border-radius: 8px;
+    background: Palette.mono;
+    border-width: 1px;
+    border-color: Palette.line;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 6px;
+        spacing: 8px;
+        alignment: LayoutAlignment.stretch;
+
+        Text {
+            text: root.label;
+            width: 58px;
+            color: Palette.dimmer;
+            font-size: 11.5px;
+        }
+
+        Text {
+            text: root.value;
+            horizontal-stretch: 1;
+            color: Palette.dim;
+            font-size: 11.5px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Btn {
+            label: root.action-label;
+            pad-x: 8px;
+            clicked => { root.copy(); }
+        }
+
+        if (root.show-open) : Btn {
+            label: "定位";
+            pad-x: 8px;
+            clicked => { root.open(); }
+        }
+    }
+}
+
+// ---- 应用卡片 ----
+
+component PkgCard inherits Rectangle {
+    in property <PkgData> data;
+
+    callback open();
+
+    border-radius: 14px;
+    background: @linear-gradient(180deg, Palette.card, Palette.bg-soft);
+    border-width: 1px;
+    border-color: Palette.line;
+
+    HorizontalLayout {
+        padding: 13px;
+        spacing: 12px;
+        alignment: LayoutAlignment.stretch;
+
+        Rectangle {
+            width: 46px;
+            height: 46px;
+            border-radius: 12px;
+            background: @linear-gradient(140deg, root.data.hue-a, root.data.hue-b);
+
+            Text {
+                text: root.data.initial;
+                color: #ffffff;
+                font-size: 19px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 5px;
+            alignment: center;
+
+            Text {
+                text: root.data.name;
+                color: Palette.text;
+                font-size: 14px;
+                font-weight: 600;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.data.id;
+                color: Palette.dimmer;
+                font-size: 11px;
+                overflow: elide;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                Tag {
+                    label: root.data.version;
+                    fg: #c9d1ff;
+                    bd: rgba(124, 92, 255, 0.35);
+                    fill: rgba(124, 92, 255, 0.12);
+                }
+
+                Tag { label: root.data.size; }
+
+                if (root.data.arch != "") : Tag { label: root.data.arch; }
+                if (root.data.versions > 1) : Tag { label: root.data.versions-label; }
+            }
+        }
+
+        // 弹性留白：把「定位 APK」顶到卡片右边缘
+        Rectangle {
+            horizontal-stretch: 1;
+            background: transparent;
+        }
+
+        Btn {
+            label: "定位 APK";
+            clicked => { root.open(); }
+        }
+    }
+}
+
+component DeskCard inherits Rectangle {
+    in property <DeskData> data;
+
+    callback start();
+    callback copy(string);
+    callback open(string);
+
+    border-radius: 14px;
+    background: @linear-gradient(180deg, Palette.card, Palette.bg-soft);
+    border-width: 1px;
+    border-color: Palette.line;
+
+    VerticalLayout {
+        padding: 13px;
+        spacing: 7px;
+        alignment: LayoutAlignment.start;
+
+        // 第一行：名字 + 部署状态 + 启动按钮
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: LayoutAlignment.stretch;
+
+            Text {
+                width: parent.width - 200px;
+                text: root.data.name;
+                color: Palette.text;
+                font-size: 14.5px;
+                font-weight: 650;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+            }
+
+            Tag {
+                label: root.data.status;
+                fg: root.data.kind == 0 ? Palette.ok
+                    : root.data.kind == 1 ? Palette.warn
+                    : Palette.err;
+                bd: root.data.kind == 0 ? rgba(53, 201, 139, 0.4)
+                    : root.data.kind == 1 ? rgba(240, 180, 41, 0.4)
+                    : rgba(244, 104, 95, 0.4);
+                fill: root.data.kind == 0 ? rgba(53, 201, 139, 0.1)
+                    : root.data.kind == 1 ? rgba(240, 180, 41, 0.1)
+                    : rgba(244, 104, 95, 0.1);
+            }
+
+            Btn {
+                label: root.data.running ? "运行中" : "启动";
+                primary: !root.data.running && root.data.can-start;
+                on: root.data.running;
+                active: !root.data.running && root.data.can-start;
+                clicked => { root.start(); }
+            }
+        }
+
+        // 第二行：包名 + 版本
+        HorizontalLayout {
+            spacing: 7px;
+            alignment: LayoutAlignment.stretch;
+
+            Text {
+                text: root.data.id;
+                color: Palette.dimmer;
+                font-size: 11px;
+                overflow: elide;
+            }
+
+            if (root.data.version != "") : Tag {
+                label: root.data.version;
+                fg: #c9d1ff;
+                bd: rgba(124, 92, 255, 0.35);
+                fill: rgba(124, 92, 255, 0.12);
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+            }
+        }
+
+        Text {
+            text: root.data.description;
+            color: Palette.dim;
+            font-size: 12px;
+            overflow: elide;
+        }
+
+        // 运行状态 / 开机启动
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: LayoutAlignment.stretch;
+
+            Text {
+                text: "运行状态";
+                color: Palette.dimmer;
+                font-size: 11.5px;
+            }
+
+            Text {
+                text: root.data.running ? "● 运行中" : "○ 未运行";
+                color: root.data.running ? Palette.ok : Palette.dimmer;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+
+            if (root.data.pid != "") : Text {
+                text: "PID " + root.data.pid;
+                color: Palette.dimmer;
+                font-size: 11px;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+            }
+
+            Text {
+                text: "开机启动";
+                color: Palette.dimmer;
+                font-size: 11.5px;
+            }
+
+            Text {
+                text: root.data.autostart == "" ? "无" : root.data.autostart;
+                width: 320px;
+                color: root.data.autostart == "" ? Palette.dimmer : Palette.warn;
+                font-size: 11.5px;
+                overflow: elide;
+            }
+        }
+
+        PathRow {
+            label: "安装目录";
+            value: root.data.install-dir;
+            show-open: root.data.install-dir != "";
+            copy => { root.copy(root.data.install-dir); }
+            open => { root.open(root.data.install-dir); }
+        }
+    }
+}
+
+// 空状态
+component EmptyHint inherits Rectangle {
+    in property <string> message: "";
+
+    height: 110px;
+    border-radius: 14px;
+    background: transparent;
+    border-width: 1px;
+    border-color: Palette.line;
+
+    Text {
+        text: root.message;
+        color: Palette.dimmer;
+        font-size: 12.5px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+
+// 搜索框（TextInput 自带没有 placeholder，这里补一层占位文字）
+component SearchBox inherits Rectangle {
+    in-out property <string> text;
+
+    in property <string> placeholder: "";
+
+    callback changed(string);
+
+    height: 30px;
+    width: 250px;
+    border-radius: 999px;
+    background: Palette.mono;
+    border-width: 1px;
+    border-color: input.has-focus ? rgba(124, 92, 255, 0.55) : Palette.line;
+
+    Rectangle {
+        x: 12px;
+        y: 4px;
+        width: parent.width - 24px;
+        height: 22px;
+        background: transparent;
+
+        input := TextInput {
+            width: parent.width;
+            height: parent.height;
+            text: root.text;
+            color: Palette.text;
+            font-size: 12.5px;
+            vertical-alignment: center;
+            single-line: true;
+            edited => { root.text = self.text; root.changed(self.text); }
+        }
+
+        if (root.text == "") : Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.placeholder;
+            color: Palette.dimmer;
+            font-size: 12.5px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// ---- 主窗口 ----
+
+export component AppWindow inherits Window {
+    title: "ObtainAPK 局域网仓库";
+    preferred-width: 1120px;
+    preferred-height: 780px;
+    min-width: 900px;
+    min-height: 600px;
+    background: Palette.bg;
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 13px;
+
+    // ---- 界面状态（由 Rust 填）----
+    in-out property <int> tab: 0;
+    in property <bool> service-running: false;
+    in property <string> repo-root: "";
+    in property <string> lan-url: "—";
+    in property <string> lan-hint: "";
+    in property <string> local-url: "";
+    in property <string> mdns-hint: "";
+    in property <string> version: "";
+    in property <string> pkg-count: "";
+    in property <string> desk-count: "";
+    in property <string> stat-packages: "—";
+    in property <string> stat-builds: "—";
+    in property <string> stat-size: "—";
+    in property <string> stat-updated: "—";
+    in property <bool> autostart-on: false;
+    in property <string> autostart-hint: "";
+    in property <string> autostart-command: "";
+    in property <int> running-count: 0;
+    in property <string> running-badge: "";
+    in property <string> notice: "";
+    in property <[PkgData]> packages: [];
+    in property <[DeskData]> apps: [];
+    in-out property <string> pkg-query: "";
+    in-out property <string> desk-query: "";
+
+    // ---- 交给 Rust 的动作 ----
+    callback refresh();
+    callback copy(string);
+    callback open-path(string);
+    callback start-app(string);
+    callback set-autostart(bool);
+    callback select-tab(int);
+    callback search-changed(string, int);
+
+    VerticalLayout {
+        // ===== 顶栏 =====
+        Rectangle {
+            height: 70px;
+            background: #0d1017;
+
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                spacing: 12px;
+                alignment: LayoutAlignment.stretch;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    alignment: center;
+
+                    Text {
+                        text: "ObtainAPK 局域网仓库";
+                        color: Palette.text;
+                        font-size: 17px;
+                        font-weight: 650;
+                    }
+
+                    Text {
+                        text: root.repo-root;
+                        color: Palette.dimmer;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+
+                // 服务状态徽标
+                Rectangle {
+                    height: 27px;
+                    width: badge-text.preferred-width + 24px;
+                    border-radius: 999px;
+                    background: root.service-running ? rgba(53, 201, 139, 0.1) : rgba(244, 104, 95, 0.1);
+                    border-width: 1px;
+                    border-color: root.service-running ? rgba(53, 201, 139, 0.4) : rgba(244, 104, 95, 0.4);
+
+                    badge-text := Text {
+                        text: root.service-running ? "服务运行中" : "服务已停止";
+                        color: root.service-running ? Palette.ok : Palette.err;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Btn {
+                    label: "刷新";
+                    clicked => { root.refresh(); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.line; }
+
+        // ===== 导航 =====
+        Rectangle {
+            height: 54px;
+            background: Palette.bg;
+
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                alignment: LayoutAlignment.start;
+                spacing: 4px;
+
+                NavTab {
+                    label: "总览";
+                    selected: root.tab == 0;
+                    clicked => { root.tab = 0; root.select-tab(0); }
+                }
+
+                NavTab {
+                    label: "手机端应用";
+                    selected: root.tab == 1;
+                    clicked => { root.tab = 1; root.select-tab(1); }
+                }
+
+                NavTab {
+                    label: "电脑端应用";
+                    badge: root.running-badge;
+                    selected: root.tab == 2;
+                    clicked => { root.tab = 2; root.select-tab(2); }
+                }
+            }
+        }
+
+        // ===== 内容区 =====
+        Rectangle {
+            vertical-stretch: 1;
+            background: Palette.bg;
+
+            // ---- 总览 ----
+            if (root.tab == 0) : VerticalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 16px;
+                spacing: 12px;
+                alignment: LayoutAlignment.start;
+
+                Panel {
+                    height: 108px;
+
+                    HorizontalLayout {
+                        padding: 15px;
+                        spacing: 16px;
+                        alignment: LayoutAlignment.stretch;
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            alignment: LayoutAlignment.stretch;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                alignment: LayoutAlignment.stretch;
+
+                                Text {
+                                    text: "手机端填这个地址";
+                                    color: Palette.text;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "ObtainAPK 里选「F-Droid 仓库」源";
+                                    color: Palette.dimmer;
+                                    font-size: 11px;
+                                }
+                            }
+
+                            Rectangle {
+                                height: 30px;
+                                width: lan-text.preferred-width + 22px;
+                                border-radius: 8px;
+                                background: Palette.mono;
+                                border-width: 1px;
+                                border-color: rgba(53, 201, 139, 0.28);
+
+                                lan-text := Text {
+                                    x: 11px;
+                                    width: parent.width - 22px;
+                                    height: parent.height;
+                                    text: root.lan-url;
+                                    color: #a7f3d0;
+                                    font-size: 13.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
+                            Text {
+                                text: root.lan-hint;
+                                color: Palette.dimmer;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: root.mdns-hint;
+                                color: Palette.dimmer;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+
+                        // 弹性留白：把「复制地址」顶到卡片右边
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            background: transparent;
+                        }
+
+                        VerticalLayout {
+                            spacing: 8px;
+                            alignment: LayoutAlignment.stretch;
+
+                            Btn {
+                                label: "复制地址";
+                                primary: true;
+                                clicked => { root.copy(root.lan-url); }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 72px;
+                    spacing: 12px;
+
+                    StatTile { value: root.stat-packages; label: "应用"; horizontal-stretch: 1; }
+                    StatTile { value: root.stat-builds; label: "构建"; horizontal-stretch: 1; }
+                    StatTile { value: root.stat-size; label: "仓库体积"; horizontal-stretch: 1; }
+                    StatTile { value: root.stat-updated; label: "索引更新于"; compact: true; horizontal-stretch: 1; }
+                }
+
+                Panel {
+                    VerticalLayout {
+                        padding: 15px;
+                        spacing: 10px;
+                        alignment: LayoutAlignment.start;
+
+                        Text {
+                            text: "设置";
+                            color: Palette.text;
+                            font-size: 14px;
+                            font-weight: 650;
+                        }
+
+                        Rectangle { height: 1px; background: Palette.line; }
+
+                        // 开机自启
+                        HorizontalLayout {
+                            height: 36px;
+                            spacing: 12px;
+                            alignment: LayoutAlignment.stretch;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+
+                                Text {
+                                    text: "开机自启";
+                                    color: Palette.text;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: root.autostart-hint;
+                                    color: Palette.dimmer;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            // 开关
+                            Rectangle {
+                                width: 46px;
+                                height: 26px;
+                                border-radius: 999px;
+                                background: root.autostart-on ? Palette.accent : #232939;
+                                border-width: 1px;
+                                border-color: root.autostart-on ? transparent : Palette.line;
+
+                                Rectangle {
+                                    width: 20px;
+                                    height: 20px;
+                                    y: 2px;
+                                    x: root.autostart-on ? parent.width - 22px : 2px;
+                                    border-radius: 999px;
+                                    background: root.autostart-on ? #ffffff : Palette.dim;
+                                }
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.set-autostart(!root.autostart-on); }
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Palette.line; }
+
+                        PathRow {
+                            label: "仓库目录";
+                            value: root.repo-root;
+                            show-open: root.repo-root != "";
+                            copy => { root.copy(root.repo-root); }
+                            open => { root.open-path(root.repo-root); }
+                        }
+
+                        PathRow {
+                            label: "本机地址";
+                            value: root.local-url;
+                            show-open: false;
+                            copy => { root.copy(root.local-url); }
+                        }
+
+                        Text {
+                            text: root.autostart-command;
+                            color: Palette.dimmer;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            // ---- 手机端应用 ----
+            if (root.tab == 1) : VerticalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 12px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 10px;
+                    alignment: LayoutAlignment.stretch;
+
+                    Text {
+                        text: root.pkg-count;
+                        color: Palette.dimmer;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    SearchBox {
+                        text <=> root.pkg-query;
+                        placeholder: "搜应用名或包名…";
+                        changed(t) => { root.search-changed(t, 1); }
+                    }
+                }
+
+                if (root.packages.length == 0) : EmptyHint {
+                    vertical-stretch: 1;
+                    message: root.pkg-query == "" ? "索引里还没有应用。用 lanpub add 把构建好的 APK 入仓。" : "没有匹配「" + root.pkg-query + "」的应用。";
+                }
+
+                if (root.packages.length > 0) : ScrollView {
+                    vertical-stretch: 1;
+                    viewport-width: self.width;
+
+                    VerticalLayout {
+                        for pkg in root.packages : Rectangle {
+                            height: 96px;
+                            background: transparent;
+
+                            PkgCard {
+                                data: pkg;
+                                x: 0;
+                                y: 2px;
+                                width: parent.width;
+                                height: 92px;
+                                open => { root.open-path(pkg.apk-path); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- 电脑端应用 ----
+            if (root.tab == 2) : VerticalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                padding-bottom: 12px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 10px;
+                    alignment: LayoutAlignment.stretch;
+
+                    Text {
+                        text: root.desk-count;
+                        color: Palette.dimmer;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    SearchBox {
+                        text <=> root.desk-query;
+                        placeholder: "搜软件名、说明或标签…";
+                        changed(t) => { root.search-changed(t, 2); }
+                    }
+                }
+
+                if (root.apps.length == 0) : EmptyHint {
+                    vertical-stretch: 1;
+                    message: root.desk-query == "" ? "软件目录还是空的。" : "没有匹配「" + root.desk-query + "」的软件。";
+                }
+
+                if (root.apps.length > 0) : ScrollView {
+                    vertical-stretch: 1;
+                    viewport-width: self.width;
+
+                    VerticalLayout {
+                        for app in root.apps : Rectangle {
+                            height: 168px;
+                            background: transparent;
+
+                            DeskCard {
+                                data: app;
+                                x: 0;
+                                y: 2px;
+                                width: parent.width;
+                                height: 164px;
+                                start => { root.start-app(app.main-exe); }
+                                copy(p) => { root.copy(p); }
+                                open(p) => { root.open-path(p); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ===== 页脚 =====
+        Rectangle { height: 1px; background: Palette.line; }
+
+        Rectangle {
+            height: 32px;
+            background: Palette.bg;
+
+            HorizontalLayout {
+                padding-left: 22px;
+                padding-right: 22px;
+                alignment: LayoutAlignment.stretch;
+
+                Text {
+                    text: "lanrepo " + root.version;
+                    color: Palette.dimmer;
+                    font-size: 11px;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                Text {
+                    text: root.notice;
+                    color: Palette.dim;
+                    font-size: 11px;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
+
