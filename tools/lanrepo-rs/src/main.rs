@@ -213,6 +213,9 @@ fn cmd_tray(repo: Option<&std::path::Path>) -> i32 {
         return 1;
     }
 
+    // 后台持续维护界面列表的文字缓存，窗口打开时先秒画列表，图标和实时状态再补。
+    ui::spawn_cache_refresher(root.clone());
+
     run_message_loop(app)
 }
 
