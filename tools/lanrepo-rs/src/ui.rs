@@ -117,7 +117,7 @@ pub fn run(root: PathBuf, port: u16) -> i32 {
 // 后台线程：读数据 + 执行动作
 // ---------------------------------------------------------------------------
 
-struct PkgRow {
+struct PkgItem {
     name: String,
     id: String,
     version: String,
@@ -131,7 +131,7 @@ struct PkgRow {
     apk_path: String,
 }
 
-struct AppRow {
+struct DeskItem {
     name: String,
     id: String,
     version: String,
@@ -151,23 +151,14 @@ struct Snapshot {
     service_running: bool,
     repo_root: String,
     lan_url: String,
-    lan_hint: String,
-    local_url: String,
     mdns_hint: String,
     pkg_count: String,
     desk_count: String,
-    stat_packages: String,
-    stat_builds: String,
-    stat_size: String,
-    stat_updated: String,
     autostart_on: bool,
     autostart_hint: String,
-    autostart_command: String,
-    running_count: i32,
-    running_badge: String,
     notice: String,
-    packages: Vec<PkgRow>,
-    apps: Vec<AppRow>,
+    packages: Vec<PkgItem>,
+    apps: Vec<DeskItem>,
 }
 
 /// 索引解析缓存：文件（mtime + 大小）没变就不重读 index-v2.json。
@@ -275,20 +266,11 @@ fn apply(ui: &AppWindow, snap: Snapshot) {
     ui.set_service_running(snap.service_running);
     ui.set_repo_root(snap.repo_root.into());
     ui.set_lan_url(snap.lan_url.into());
-    ui.set_lan_hint(snap.lan_hint.into());
-    ui.set_local_url(snap.local_url.into());
     ui.set_mdns_hint(snap.mdns_hint.into());
     ui.set_pkg_count(snap.pkg_count.into());
     ui.set_desk_count(snap.desk_count.into());
-    ui.set_stat_packages(snap.stat_packages.into());
-    ui.set_stat_builds(snap.stat_builds.into());
-    ui.set_stat_size(snap.stat_size.into());
-    ui.set_stat_updated(snap.stat_updated.into());
     ui.set_autostart_on(snap.autostart_on);
     ui.set_autostart_hint(snap.autostart_hint.into());
-    ui.set_autostart_command(snap.autostart_command.into());
-    ui.set_running_count(snap.running_count);
-    ui.set_running_badge(snap.running_badge.into());
     ui.set_notice(snap.notice.into());
 
     let packages: Vec<PkgData> = snap
@@ -308,7 +290,18 @@ fn apply(ui: &AppWindow, snap: Snapshot) {
             apk_path: p.apk_path.into(),
         })
         .collect();
-    ui.set_packages(ModelRc::new(VecModel::from(packages)));
+    // 双列：两两一组，单数个的右边留空
+    let mut pkg_rows = Vec::with_capacity(packages.len().div_ceil(2));
+    let mut iter = packages.into_iter();
+    while let Some(left) = iter.next() {
+        let right = iter.next();
+        pkg_rows.push(PkgRow {
+            left,
+            right: right.clone().unwrap_or_else(empty_pkg),
+            has_right: right.is_some(),
+        });
+    }
+    ui.set_pkg_rows(ModelRc::new(VecModel::from(pkg_rows)));
 
     let apps: Vec<DeskData> = snap
         .apps
@@ -328,7 +321,50 @@ fn apply(ui: &AppWindow, snap: Snapshot) {
             can_start: a.can_start,
         })
         .collect();
-    ui.set_apps(ModelRc::new(VecModel::from(apps)));
+    let mut desk_rows = Vec::with_capacity(apps.len().div_ceil(2));
+    let mut iter = apps.into_iter();
+    while let Some(left) = iter.next() {
+        let right = iter.next();
+        desk_rows.push(DeskRow {
+            left,
+            right: right.clone().unwrap_or_else(empty_desk),
+            has_right: right.is_some(),
+        });
+    }
+    ui.set_desk_rows(ModelRc::new(VecModel::from(desk_rows)));
+}
+
+fn empty_pkg() -> PkgData {
+    PkgData {
+        name: "".into(),
+        id: "".into(),
+        version: "".into(),
+        size: "".into(),
+        arch: "".into(),
+        versions: 0,
+        versions_label: "".into(),
+        initial: "".into(),
+        hue_a: Color::from_rgb_u8(0, 0, 0),
+        hue_b: Color::from_rgb_u8(0, 0, 0),
+        apk_path: "".into(),
+    }
+}
+
+fn empty_desk() -> DeskData {
+    DeskData {
+        name: "".into(),
+        id: "".into(),
+        version: "".into(),
+        status: "".into(),
+        kind: 2,
+        description: "".into(),
+        running: false,
+        pid: "".into(),
+        autostart: "".into(),
+        install_dir: "".into(),
+        main_exe: "".into(),
+        can_start: false,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -345,18 +381,16 @@ fn collect(
     notice: String,
 ) -> Snapshot {
     let packages = load_index(root, index);
-    let stats = crate::repo::repo_stats(root);
-    let build_count: usize = packages.iter().map(|p| p.versions.len()).sum();
 
     let pkg_filter = pkg_query.trim().to_lowercase();
-    let mut rows: Vec<PkgRow> = packages
+    let mut rows: Vec<PkgItem> = packages
         .iter()
         .filter(|p| {
             pkg_filter.is_empty()
                 || p.name.to_lowercase().contains(&pkg_filter)
                 || p.id.to_lowercase().contains(&pkg_filter)
         })
-        .map(|p| pkg_row(root, p))
+        .map(|p| pkg_item(root, p))
         .collect();
     if !pkg_filter.is_empty() {
         rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -383,14 +417,7 @@ fn collect(
     let lan_url = ips
         .first()
         .map(|ip| format!("http://{ip}:{port}"))
-        .unwrap_or_else(|| "没有检测到局域网地址".to_string());
-    let lan_hint = if ips.len() > 1 {
-        format!("本机还有 {} 个可用地址，切网卡后自动更新", ips.len() - 1)
-    } else if ips.is_empty() {
-        "连的是 192.168 / 10 / 172 网段才会显示；检查一下网络连接".to_string()
-    } else {
-        "切网卡或重连 Wi-Fi 后会自动更新".to_string()
-    };
+        .unwrap_or_default();
     let mdns_hint = format!(
         "自动发现 {} · {}",
         "_obtainapk._tcp.local",
@@ -401,46 +428,31 @@ fn collect(
         }
     );
 
+    // 标签上只挂数字：不筛选时是总数，筛选中是「命中 / 总数」
     let desk_count = match desk_error {
-        Some(error) => format!("软件目录读不出来：{error}"),
-        None if !desk_filter.is_empty() => format!("{} / {} 个", apps.len(), desk_total),
-        None => format!(
-            "{} 个 · {} 个已部署 · {} 个运行中",
-            desk_total,
-            apps.iter().filter(|a| a.kind == 0).count(),
-            running_count
-        ),
+        Some(error) => format!("目录读不出来：{error}"),
+        None if desk_filter.is_empty() => desk_total.to_string(),
+        None => format!("{} / {}", apps.len(), desk_total),
     };
+    let pkg_count = if pkg_filter.is_empty() {
+        packages.len().to_string()
+    } else {
+        format!("{} / {}", rows.len(), packages.len())
+    };
+    let _ = running_count;
 
     Snapshot {
         service_running: running,
         repo_root: root.to_string_lossy().to_string(),
         lan_url,
-        lan_hint,
-        local_url: format!("http://127.0.0.1:{port}"),
         mdns_hint,
-        pkg_count: if pkg_filter.is_empty() {
-            format!("{} 个应用", packages.len())
-        } else {
-            format!("{} / {} 个", rows.len(), packages.len())
-        },
+        pkg_count,
         desk_count,
-        stat_packages: packages.len().to_string(),
-        stat_builds: build_count.to_string(),
-        stat_size: fmt_bytes(stats.total_bytes),
-        stat_updated: fmt_time(stats.index_updated.as_deref()),
         autostart_on,
         autostart_hint: if autostart_on {
             "已开启：登录 Windows 后自动拉起托盘和仓库服务".to_string()
         } else {
             "已关闭：下次登录不会自动启动".to_string()
-        },
-        autostart_command: crate::autostart::autostart_commandline(),
-        running_count,
-        running_badge: if running_count > 0 {
-            format!("{running_count} 在跑")
-        } else {
-            String::new()
         },
         notice,
         packages: rows,
@@ -465,7 +477,7 @@ fn load_index(root: &Path, index: &mut IndexCache) -> Vec<crate::repo::Package> 
     packages
 }
 
-fn pkg_row(root: &Path, pkg: &crate::repo::Package) -> PkgRow {
+fn pkg_item(root: &Path, pkg: &crate::repo::Package) -> PkgItem {
     let latest = pkg.latest();
     let hash = hue_of(&pkg.id);
     let label = if pkg.name.trim().is_empty() {
@@ -473,7 +485,7 @@ fn pkg_row(root: &Path, pkg: &crate::repo::Package) -> PkgRow {
     } else {
         pkg.name.clone()
     };
-    PkgRow {
+    PkgItem {
         name: label.clone(),
         id: pkg.id.clone(),
         version: latest
@@ -503,7 +515,7 @@ fn pkg_row(root: &Path, pkg: &crate::repo::Package) -> PkgRow {
     }
 }
 
-fn desk_rows(catalog: &serde_json::Value) -> (Vec<AppRow>, Option<String>, i32, usize) {
+fn desk_rows(catalog: &serde_json::Value) -> (Vec<DeskItem>, Option<String>, i32, usize) {
     #[derive(serde::Deserialize)]
     struct Auto {
         #[serde(default)]
@@ -589,7 +601,7 @@ fn desk_rows(catalog: &serde_json::Value) -> (Vec<AppRow>, Option<String>, i32, 
                     .join("  ")
             };
             let main_exe = app.main_exe_path.clone();
-            AppRow {
+            DeskItem {
                 name: if app.name.is_empty() {
                     app.id.clone()
                 } else {
